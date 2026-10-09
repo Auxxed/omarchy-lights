@@ -264,9 +264,12 @@ Panel {
     onTriggered: root.commitPreview()
   }
 
-  onDeviceAccentChanged: if (leader) pushLive()
-  onSettingsChanged: if (leader) pushLive()
-  onLeaderChanged: if (leader) pushLive()
+  // Deferred: these handlers can run before paintColor's own binding has
+  // caught up, so pushing straight away sent the previous theme's color.
+  function pushSoon() { if (leader) Qt.callLater(pushLive) }
+  onDeviceAccentChanged: pushSoon()
+  onSettingsChanged: pushSoon()
+  onLeaderChanged: pushSoon()
   onServiceChanged: claim()
   onOpenedChanged: if (opened && service && typeof service.refresh === "function") service.refresh()
   Component.onCompleted: {
@@ -278,7 +281,7 @@ Panel {
   Connections {
     target: root.service
     ignoreUnknownSignals: true
-    function onConnectedChanged() { if (root.leader && root.connected) root.pushLive() }
+    function onConnectedChanged() { if (root.connected) root.pushSoon() }
     function onOwnerChanged() { root.claim() }
   }
 
