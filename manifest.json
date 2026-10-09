@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "auxxed.lights",
   "name": "Lights",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Auxxed",
   "license": "MIT",
-  "description": "One color for the keyboard, motherboard, graphics card and memory. Follows the theme. Hardware effects only.",
+  "description": "One color for the keyboard, motherboard, graphics card and memory. Follows the theme or any color you pick, with brightness. Hardware effects only.",
   "kinds": [
     "service",
     "bar-widget"
@@ -16,16 +16,21 @@
   },
   "barWidget": {
     "displayName": "Lights",
-    "description": "Theme-colored lighting. Left click opens the panel, right click turns the lights off.",
+    "description": "Theme-colored lighting. Left click opens the panel, right click turns the lights off, scroll sets the brightness.",
     "category": "System",
-    "aliases": ["rgb", "lights", "openrgb"],
+    "aliases": [
+      "rgb",
+      "lights",
+      "openrgb"
+    ],
     "allowMultiple": false,
     "defaultSection": "left",
     "defaults": {
       "themeSync": true,
       "vivid": false,
       "look": "solid",
-      "lightsOn": true
+      "lightsOn": true,
+      "brightness": 100
     },
     "schema": [
       {

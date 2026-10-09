@@ -13,6 +13,10 @@ Item {
   property string lastError: ""
   property var groups: []
 
+  // The one bar widget (of one per monitor) that pushes the theme color and
+  // answers `omarchy-shell lights`. Any other takes over when it goes away.
+  property var owner: null
+
   property var request: null
   property string lastSent: ""
   property bool stopping: false
@@ -24,9 +28,16 @@ Item {
     return url
   }
 
+  // Throttle, not debounce: a drag sends a frame every 80 ms instead of
+  // waiting for the pointer to stop. The bridge also drops stale frames.
   function apply(payload) {
     request = payload
-    flushTimer.restart()
+    if (!flushTimer.running) flushTimer.start()
+  }
+
+  // Re-read what the controllers report, for the device swatches.
+  function refresh() {
+    if (bridge.running) bridge.write("{\"op\":\"refresh\"}\n")
   }
 
   function flush() {

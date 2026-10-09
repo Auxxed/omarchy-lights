@@ -153,3 +153,23 @@ function zonesPayload(settingZones) {
   take(settingZones)
   return out
 }
+
+// Seven evenly spaced colors for a ColorStrip track.
+function hueStops() {
+  var out = []
+  for (var i = 0; i < 7; i++) out.push(hsvToHex(i * 60, 100, 100))
+  return out
+}
+
+function saturationStops(hue) {
+  var out = []
+  for (var i = 0; i < 7; i++) out.push(hsvToHex(hue, i * 100 / 6, 100))
+  return out
+}
+
+// What the LEDs show for a color at a brightness, for swatches in the panel.
+function dimmed(hex, brightness) {
+  var c = hexToRgb(hex)
+  var f = clamp(brightness, 0, 100) / 100
+  return "#" + hex2(c.r * f) + hex2(c.g * f) + hex2(c.b * f)
+}

@@ -3,6 +3,10 @@
 
 import importlib.util
 import pathlib
+import select
+import socket
+import struct
+import threading
 import unittest
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / "bridge" / "lights.py"
@@ -41,6 +45,7 @@ def device(type_name, modes, color="#ffffff", name="Device"):
         "modeName": modes[0]["name"] if modes else "",
         "zones": [],
         "ledCount": 1,
+        "activeMode": 0,
     }
 
 
@@ -110,6 +115,191 @@ class Commands(unittest.TestCase):
         self.assertEqual(lights._public_mode("Static"), "Static")
         self.assertEqual(lights._public_mode("<img>"), "img")
         self.assertEqual(lights._public_mode("x" * 80), "x" * 24)
+
+
+class Brightness(unittest.TestCase):
+    def test_scale(self):
+        self.assertEqual(lights.scale("#ff8040", 100), "#ff8040")
+        self.assertEqual(lights.scale("#ff8040", 50), "#804020")
+        self.assertEqual(lights.scale("#ff8040", 0), "#000000")
+
+    def test_parse(self):
+        self.assertEqual(lights.parse_brightness(None), 100)
+        self.assertEqual(lights.parse_brightness(42.4), 42)
+        for bad in (True, -1, 101, "50", float("nan")):
+            with self.assertRaises(lights.CommandError):
+                lights.parse_brightness(bad)
+
+
+class FakeSock:
+    """Records what the bridge sends; never answers."""
+
+    def __init__(self):
+        self.sent = []
+
+    def sendall(self, data):
+        self.sent.append(struct.unpack_from("<4sIII", data)[2])
+
+
+def paint_request(color="#ff0000", brightness=100, groups=None):
+    return {"color": color, "look": "solid", "brightness": brightness,
+            "groups": groups or {}, "zones": {}}
+
+
+class Paint(unittest.TestCase):
+    def bridge_with(self, *devices):
+        b = lights.Bridge()
+        b.sock = FakeSock()
+        b.version = 4
+        b.devices = list(devices)
+        for i, dev in enumerate(b.devices):
+            dev["index"] = i
+        return b
+
+    def test_active_per_led_mode_only_sends_leds(self):
+        kb = device("keyboard", [mode("Direct", 1, 0)])
+        kb["activeMode"] = 0
+        b = self.bridge_with(kb)
+        b.paint(paint_request())
+        self.assertEqual(b.sock.sent, [lights.PKT_RGBCONTROLLER_UPDATELEDS])
+
+    def test_mode_switch_and_mode_specific_send_the_mode(self):
+        board = device("motherboard", [mode("Direct", 1, 0), mode("Static", 2, 1)])
+        board["activeMode"] = 1
+        ram = device("dram", [mode("Static", 1, 0)])
+        ram["activeMode"] = -1
+        b = self.bridge_with(board, ram)
+        b.paint(paint_request())
+        self.assertEqual(b.sock.sent, [lights.PKT_RGBCONTROLLER_UPDATEMODE,
+                                       lights.PKT_RGBCONTROLLER_UPDATEMODE,
+                                       lights.PKT_RGBCONTROLLER_UPDATELEDS])
+
+    def test_state_reports_the_dimmed_color_and_dark_groups(self):
+        kb = device("keyboard", [mode("Direct", 1, 0)])
+        gpu = device("gpu", [mode("Direct", 1, 0)])
+        b = self.bridge_with(kb, gpu)
+        state = b.paint(paint_request("#ff0000", 50, {"gpu": False}))
+        colors = {g["id"]: g["color"] for g in state["groups"]}
+        self.assertEqual(colors, {"keyboard": "#800000", "gpu": "#000000"})
+        self.assertEqual(b.last_paint["brightness"], 50)
+
+
+def controller_blob(type_index, name, leds):
+    """A minimal protocol 4 controller data packet with one per-LED mode."""
+    w = lights.Writer()
+    w.i32(type_index)
+    for text in (name, "Vendor", "", "", "", ""):
+        w.string(text)
+    w.u16(1)             # modes
+    w.i32(0)             # active mode
+    w.string("Direct")
+    for value in (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0):
+        w.u32(value)     # value, flags, speeds, brightness range, colors range, speed, brightness, direction
+    w.u32(1)             # per-LED colors
+    w.u16(0)
+    w.u16(1)             # zones
+    w.string("Zone")
+    w.i32(0)
+    w.u32(leds)
+    w.u32(leds)
+    w.u32(leds)
+    w.u16(0)             # matrix
+    w.u16(0)             # segments
+    w.u16(leds)
+    for i in range(leds):
+        w.string("LED %d" % i)
+        w.u32(i)
+    w.u16(leds)
+    for _ in range(leds):
+        w.color("#123456")
+    body = w.bytes()
+    return struct.pack("<I", len(body) + 4) + body
+
+
+class FakeServer(threading.Thread):
+    """Just enough of the OpenRGB SDK server for one client."""
+
+    def __init__(self, devices):
+        super().__init__(daemon=True)
+        self.devices = devices
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        self.received = []
+        self.conn = None
+        self.ready = threading.Event()
+
+    def reply(self, dev, pkt, payload):
+        self.conn.sendall(struct.pack("<4sIII", b"ORGB", dev, pkt, len(payload)) + payload)
+
+    def run(self):
+        self.conn, _ = self.listener.accept()
+        self.ready.set()
+        buf = b""
+        while True:
+            try:
+                chunk = self.conn.recv(65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            buf += chunk
+            while len(buf) >= 16:
+                _m, dev, pkt, size = struct.unpack_from("<4sIII", buf)
+                if len(buf) < 16 + size:
+                    break
+                buf = buf[16 + size:]
+                self.received.append(pkt)
+                if pkt == lights.PKT_REQUEST_PROTOCOL_VERSION:
+                    self.reply(0, pkt, struct.pack("<I", 4))
+                elif pkt == lights.PKT_REQUEST_CONTROLLER_COUNT:
+                    self.reply(0, pkt, struct.pack("<I", len(self.devices)))
+                elif pkt == lights.PKT_REQUEST_CONTROLLER_DATA:
+                    self.reply(dev, pkt, self.devices[dev])
+
+
+class LiveServer(unittest.TestCase):
+    def setUp(self):
+        self.server = FakeServer([controller_blob(5, "Keyboard", 3)])
+        self.server.start()
+        self.old_port = lights.PORT
+        lights.PORT = self.server.port
+        self.bridge = lights.Bridge()
+        self.bridge.connect()
+        self.server.ready.wait(2)
+
+    def tearDown(self):
+        lights.PORT = self.old_port
+        self.bridge.close()
+        if self.server.conn is not None:
+            self.server.conn.close()
+        self.server.listener.close()
+
+    def wait_readable(self):
+        r, _, _ = select.select([self.bridge.sock], [], [], 2)
+        self.assertTrue(r, "server sent nothing")
+
+    def test_parses_the_controller(self):
+        groups = self.bridge.state()["groups"]
+        self.assertEqual([(g["id"], g["color"]) for g in groups], [("keyboard", "#123456")])
+
+    def test_device_list_update_is_noticed(self):
+        self.bridge.paint(paint_request("#00ff00"))
+        self.server.devices.append(controller_blob(2, "GPU", 1))
+        self.server.reply(0, lights.PKT_DEVICE_LIST_UPDATED, b"")
+        self.wait_readable()
+        self.assertTrue(self.bridge.drain())
+        self.bridge.refresh_all()
+        state = self.bridge.repaint()
+        self.assertEqual({g["id"]: g["color"] for g in state["groups"]},
+                         {"keyboard": "#00ff00", "gpu": "#00ff00"})
+
+    def test_server_going_away_raises(self):
+        self.server.conn.shutdown(socket.SHUT_RDWR)
+        self.wait_readable()
+        with self.assertRaises(ConnectionError):
+            self.bridge.drain()
 
 
 if __name__ == "__main__":

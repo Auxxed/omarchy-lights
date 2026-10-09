@@ -8,9 +8,13 @@ It does not animate. Devices that only expose Direct (the Apex 7) get one
 solid frame. Breathing is sent only when the controller itself has that mode.
 Four RAM sticks that share a name stay four devices and one group.
 
+The last paint is kept and put back on its own when OpenRGB restarts, when
+the server reports a changed device list (a keyboard plugged back in), and
+after the machine wakes from suspend, when the controllers have forgotten it.
+
 Commands:
     {"op":"refresh"}
-    {"op":"paint","color":"#rrggbb","look":"solid"|"breathe",
+    {"op":"paint","color":"#rrggbb","look":"solid"|"breathe","brightness":0-100,
      "groups":{"keyboard":true,"board":false,...},
      "zones":{"Device Name":{"Zone":32}}}
     {"op":"quit"}
@@ -423,6 +427,27 @@ def leds_payload(color, count):
     return struct.pack("<I", len(body) + 4) + body
 
 
+def scale(color, brightness):
+    """Dim a color for the LEDs. 100 sends it unchanged, 0 is black."""
+    h = parse_hex(color)
+    if brightness >= 100:
+        return h
+    f = max(0, brightness) / 100.0
+    return "#%02x%02x%02x" % tuple(int(round(int(h[i:i + 2], 16) * f)) for i in (1, 3, 5))
+
+
+def suspend_clock():
+    """Seconds the machine has spent asleep since boot, as far as we can tell.
+
+    CLOCK_BOOTTIME keeps counting through suspend and CLOCK_MONOTONIC does not,
+    so their difference grows by the length of every sleep.
+    """
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    except (AttributeError, OSError):
+        return 0.0
+
+
 class Bridge:
     def __init__(self):
         self.sock = None
@@ -430,6 +455,8 @@ class Bridge:
         self.devices = []
         self.buf = b""
         self.error = ""
+        self.last_paint = None
+        self.list_dirty = False
 
     def connect(self):
         self.close()
@@ -453,6 +480,7 @@ class Bridge:
                 pass
         self.sock = None
         self.buf = b""
+        self.devices = []
 
     def send(self, dev_idx, pkt_id, payload=b""):
         if self.sock is None:
@@ -490,15 +518,34 @@ class Bridge:
         if expect is None:
             return b""
         deadline = time.monotonic() + 5.0
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("OpenRGB did not answer")
+                self.sock.settimeout(max(0.1, left))
+                d, p, data = self.recv_packet()
+                if p == expect and (expect != PKT_REQUEST_CONTROLLER_DATA or d == dev_idx):
+                    return data
+                if p == PKT_DEVICE_LIST_UPDATED:
+                    self.list_dirty = True
+        finally:
+            if self.sock is not None:
+                self.sock.settimeout(5.0)
+
+    def drain(self):
+        """Read what the server sent on its own. Returns True when the device
+        list changed. Raises ConnectionError once the server is gone."""
         while True:
-            self.sock.settimeout(max(0.1, deadline - time.monotonic()))
-            if time.monotonic() > deadline:
-                raise TimeoutError("OpenRGB did not answer")
-            d, p, data = self.recv_packet()
-            if p == expect and (expect != PKT_REQUEST_CONTROLLER_DATA or d == dev_idx):
-                return data
+            if not self.buf:
+                readable, _, _ = select.select([self.sock], [], [], 0)
+                if not readable:
+                    break
+            _d, p, _data = self.recv_packet()
             if p == PKT_DEVICE_LIST_UPDATED:
-                continue
+                self.list_dirty = True
+        changed, self.list_dirty = self.list_dirty, False
+        return changed
 
     def handshake(self):
         data = self.request(0, PKT_REQUEST_PROTOCOL_VERSION, struct.pack("<I", CLIENT_PROTOCOL),
@@ -531,7 +578,7 @@ class Bridge:
         return {
             "event": "state",
             "connected": self.sock is not None,
-            "error": "" if self.sock is not None else self.error,
+            "error": self.error,
             "groups": fold_groups(self.devices) if self.sock is not None else [],
         }
 
@@ -560,31 +607,41 @@ class Bridge:
         mode = choose_mode(dev, "solid" if color == "#000000" else look)
         if mode is None:
             raise CommandError("no color mode")
-        self.send(dev["index"], PKT_RGBCONTROLLER_UPDATEMODE, mode_payload(mode, self.version, color))
-        if mode["colorMode"] == MODE_COLORS_PER_LED and dev["ledCount"]:
+        per_led = mode["colorMode"] == MODE_COLORS_PER_LED
+        # A per-LED mode that is already active only needs new LED colors.
+        # Rewriting the mode on every step of a slider makes the RAM flicker.
+        if not per_led or dev.get("activeMode") != mode["index"]:
+            self.send(dev["index"], PKT_RGBCONTROLLER_UPDATEMODE, mode_payload(mode, self.version, color))
+        if per_led and dev["ledCount"]:
             self.send(dev["index"], PKT_RGBCONTROLLER_UPDATELEDS, leds_payload(color, dev["ledCount"]))
+        dev["activeMode"] = mode["index"]
+        dev["modeName"] = mode["name"]
+        dev["color"] = color
 
-    def paint(self, color, look, groups, zones):
+    def paint(self, request):
         if self.sock is None:
             raise CommandError(self.error or "not connected")
-        self.ensure_zones(zones)
+        self.last_paint = request
+        self.ensure_zones(request["zones"])
+        color = scale(request["color"], request["brightness"])
         errors = []
         for dev in self.devices:
             gid = group_id(dev)
             if not gid:
                 continue
-            enabled = groups.get(gid, True)
-            if not isinstance(enabled, bool):
-                enabled = True
+            enabled = request["groups"].get(gid, True)
             try:
-                self.paint_device(dev, color if enabled else "#000000", look)
+                self.paint_device(dev, color if enabled else "#000000", request["look"])
             except CommandError as exc:
                 errors.append(clean_error(exc))
-        self.refresh_all()
-        if errors:
-            self.error = errors[0]
-        else:
-            self.error = ""
+        self.error = errors[0] if errors else ""
+        return self.state()
+
+    def repaint(self):
+        """Put the last color back, after OpenRGB restarted, a device came
+        back, or the machine woke up and the controllers forgot it."""
+        if self.last_paint is not None and self.sock is not None:
+            return self.paint(self.last_paint)
         return self.state()
 
 
@@ -627,6 +684,29 @@ def parse_zones(value):
     return merged
 
 
+def parse_brightness(value):
+    if value is None:
+        return 100
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise CommandError("invalid brightness")
+    if value != value or value < 0 or value > 100:
+        raise CommandError("invalid brightness")
+    return int(round(value))
+
+
+def parse_paint(cmd):
+    look = cmd.get("look", "solid")
+    if look not in ("solid", "breathe"):
+        raise CommandError("invalid look")
+    return {
+        "color": parse_hex(cmd.get("color")),
+        "look": look,
+        "brightness": parse_brightness(cmd.get("brightness")),
+        "groups": parse_groups(cmd.get("groups")),
+        "zones": parse_zones(cmd.get("zones")),
+    }
+
+
 def handle(bridge, cmd):
     if not isinstance(cmd, dict):
         raise CommandError("invalid command")
@@ -641,38 +721,81 @@ def handle(bridge, cmd):
         emit(bridge.state())
         return
     if op == "paint":
-        color = parse_hex(cmd.get("color"))
-        look = cmd.get("look", "solid")
-        if look not in ("solid", "breathe"):
-            raise CommandError("invalid look")
+        request = parse_paint(cmd)
         if bridge.sock is None:
+            # Remember it so the first successful connect puts it on.
+            bridge.last_paint = request
             bridge.connect()
-        state = bridge.paint(color, look, parse_groups(cmd.get("groups")), parse_zones(cmd.get("zones")))
-        emit(state)
+        emit(bridge.paint(request))
         return
     raise CommandError("unknown command")
+
+
+def lost(bridge, exc):
+    bridge.error = clean_error(exc) or "OpenRGB is not running"
+    low = bridge.error.lower()
+    if "refused" in low or "errno 111" in low or "closed the connection" in low:
+        bridge.error = "OpenRGB is not running"
+    bridge.close()
+    emit(bridge.state())
+
+
+RESUME_JUMP = 5.0       # seconds of sleep that count as a suspend
+RESUME_SETTLE = 3.0     # USB and SMBus devices need a moment after waking
 
 
 def serve():
     bridge = Bridge()
     pending = b""
     next_connect = 0.0
+    slept = suspend_clock()
+    repaint_at = None
     while True:
-        if bridge.sock is None and time.monotonic() >= next_connect:
+        now = time.monotonic()
+        if bridge.sock is None and now >= next_connect:
             try:
                 bridge.connect()
-                emit(bridge.state())
+                emit(bridge.repaint())
             except SystemExit:
                 raise
             except Exception as exc:
-                bridge.error = clean_error(exc) or "OpenRGB is not running"
-                if "refused" in bridge.error.lower() or "errno 111" in bridge.error.lower():
-                    bridge.error = "OpenRGB is not running"
-                bridge.close()
-                emit(bridge.state())
+                lost(bridge, exc)
                 next_connect = time.monotonic() + 3.0
+
+        asleep = suspend_clock()
+        if asleep - slept > RESUME_JUMP:
+            repaint_at = time.monotonic() + RESUME_SETTLE
+        slept = asleep
+
+        if repaint_at is not None and time.monotonic() >= repaint_at:
+            repaint_at = None
+            if bridge.sock is not None:
+                try:
+                    # Controllers can come back with different indexes.
+                    bridge.refresh_all()
+                    emit(bridge.repaint())
+                except Exception as exc:
+                    lost(bridge, exc)
+                    next_connect = time.monotonic() + 2.0
+
+        watch = [sys.stdin]
+        if bridge.sock is not None:
+            watch.append(bridge.sock)
         timeout = 1.0 if bridge.sock is not None else max(0.2, next_connect - time.monotonic())
-        readable, _, _ = select.select([sys.stdin], [], [], timeout)
+        if repaint_at is not None:
+            timeout = max(0.05, min(timeout, repaint_at - time.monotonic()))
+        readable, _, _ = select.select(watch, [], [], timeout)
+
+        if bridge.sock is not None and bridge.sock in readable:
+            try:
+                if bridge.drain():
+                    # A device was plugged in or OpenRGB rescanned.
+                    bridge.refresh_all()
+                    emit(bridge.repaint())
+            except Exception as exc:
+                lost(bridge, exc)
+                next_connect = time.monotonic() + 2.0
+
         if sys.stdin not in readable:
             continue
         chunk = os.read(sys.stdin.fileno(), 4096)
@@ -683,25 +806,36 @@ def serve():
             pending = b""
             emit({"event": "result", "ok": False, "error": "command too large"})
             continue
+        # Only the newest paint matters; skip any that a later one replaces.
+        lines = []
         while b"\n" in pending:
             line, pending = pending.split(b"\n", 1)
             if len(line) > MAX_LINE:
                 emit({"event": "result", "ok": False, "error": "command too large"})
                 continue
             text = line.decode("utf-8", "replace").strip()
-            if not text:
+            if text:
+                lines.append(text)
+        cmds = []
+        for text in lines:
+            try:
+                cmds.append(json.loads(text))
+            except ValueError:
+                emit({"event": "result", "ok": False, "error": "invalid command"})
+        last_paint = max((i for i, c in enumerate(cmds) if isinstance(c, dict) and c.get("op") == "paint"),
+                         default=-1)
+        for i, cmd in enumerate(cmds):
+            if i < last_paint and isinstance(cmd, dict) and cmd.get("op") == "paint":
                 continue
             try:
-                handle(bridge, json.loads(text))
+                handle(bridge, cmd)
             except SystemExit:
                 bridge.close()
                 return 0
             except Exception as exc:
                 emit({"event": "result", "ok": False, "error": clean_error(exc) or "command failed"})
                 if bridge.sock is not None and isinstance(exc, (ConnectionError, TimeoutError, ProtocolError, OSError)):
-                    bridge.error = clean_error(exc) or "OpenRGB is not running"
-                    bridge.close()
-                    emit(bridge.state())
+                    lost(bridge, exc)
                     next_connect = time.monotonic() + 2.0
 
 
