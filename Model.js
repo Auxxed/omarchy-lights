@@ -1,0 +1,155 @@
+.pragma library
+
+// Color math and the closed set of device groups. Labels live here so a
+// device name from OpenRGB never becomes bar text.
+
+var GROUP_LABELS = {
+  keyboard: "Keyboard",
+  board: "Motherboard",
+  gpu: "Graphics card",
+  memory: "Memory",
+  cooler: "Cooler",
+  strips: "Strips",
+  mouse: "Mouse",
+  headset: "Headset"
+}
+
+var GROUP_IDS = [
+  "keyboard", "board", "gpu", "memory", "cooler", "strips", "mouse", "headset"
+]
+
+// Headers OpenRGB cannot measure. Applied only while a header still reports
+// zero LEDs, so a later edit in the panel is never overwritten.
+var DEFAULT_ZONES = {
+  "Z590 AORUS PRO AX": { "D_LED1": 29, "D_LED2": 32 }
+}
+
+var PRESETS = [
+  { id: "white", name: "White", hex: "#ffffff" },
+  { id: "amber", name: "Amber", hex: "#ffb020" },
+  { id: "red", name: "Red", hex: "#ff3b30" },
+  { id: "green", name: "Green", hex: "#30d158" },
+  { id: "blue", name: "Blue", hex: "#4a81f7" },
+  { id: "violet", name: "Violet", hex: "#bf5af2" }
+]
+
+function groupLabel(id) {
+  return GROUP_LABELS[id] || "Device"
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v))
+}
+
+function hex2(n) {
+  var s = clamp(Math.round(n), 0, 255).toString(16)
+  return s.length < 2 ? "0" + s : s
+}
+
+function hexOf(color) {
+  if (color === undefined || color === null) return ""
+  if (typeof color === "string") {
+    var s = color.trim()
+    if (s.charAt(0) === "#") s = s.slice(1)
+    if (s.length === 8) s = s.slice(2)
+    if (s.length === 3) s = s.charAt(0) + s.charAt(0) + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2)
+    if (!/^[0-9a-fA-F]{6}$/.test(s)) return ""
+    return "#" + s.toLowerCase()
+  }
+  if (typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number") {
+    var scale = (color.r <= 1 && color.g <= 1 && color.b <= 1) ? 255 : 1
+    return "#" + hex2(color.r * scale) + hex2(color.g * scale) + hex2(color.b * scale)
+  }
+  return ""
+}
+
+function hexToRgb(hex) {
+  var h = hexOf(hex)
+  if (h === "") return { r: 0, g: 0, b: 0 }
+  return {
+    r: parseInt(h.slice(1, 3), 16),
+    g: parseInt(h.slice(3, 5), 16),
+    b: parseInt(h.slice(5, 7), 16)
+  }
+}
+
+function rgbToHsv(hex) {
+  var c = hexToRgb(hex)
+  var r = c.r / 255, g = c.g / 255, b = c.b / 255
+  var max = Math.max(r, g, b), min = Math.min(r, g, b)
+  var d = max - min
+  var h = 0
+  if (d > 0) {
+    if (max === r) h = 60 * (((g - b) / d) % 6)
+    else if (max === g) h = 60 * ((b - r) / d + 2)
+    else h = 60 * ((r - g) / d + 4)
+    if (h < 0) h += 360
+  }
+  var s = max === 0 ? 0 : d / max
+  return { h: Math.round(h) % 360, s: Math.round(s * 100), v: Math.round(max * 100) }
+}
+
+function hsvToHex(h, s, v) {
+  h = ((h % 360) + 360) % 360
+  s = clamp(s, 0, 100) / 100
+  v = clamp(v, 0, 100) / 100
+  var c = v * s
+  var x = c * (1 - Math.abs((h / 60) % 2 - 1))
+  var m = v - c
+  var r = 0, g = 0, b = 0
+  if (h < 60) { r = c; g = x }
+  else if (h < 120) { r = x; g = c }
+  else if (h < 180) { g = c; b = x }
+  else if (h < 240) { g = x; b = c }
+  else if (h < 300) { r = x; b = c }
+  else { r = c; b = x }
+  return "#" + hex2((r + m) * 255) + hex2((g + m) * 255) + hex2((b + m) * 255)
+}
+
+// LEDs turn a grayish accent into white. Keep the hue and lift it only when
+// asked. A neutral accent has no hue, so it passes through.
+function ledAccent(hex) {
+  var h = hexOf(hex)
+  if (h === "") return ""
+  var hsv = rgbToHsv(h)
+  if (hsv.s < 5) return h
+  return hsvToHex(hsv.h, Math.max(hsv.s, 70), Math.max(hsv.v, 90))
+}
+
+function plain(value, maxLen) {
+  var text = String(value == null ? "" : value)
+  text = text.replace(/[<>&\u0000-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+  if (text.length > maxLen) text = text.slice(0, maxLen)
+  return text
+}
+
+function modeLabel(value) {
+  var text = plain(value, 24)
+  if (!/^[A-Za-z0-9][A-Za-z0-9 .'+-]{0,23}$/.test(text)) return ""
+  return text
+}
+
+function zonesPayload(settingZones) {
+  var out = {}
+  function take(src) {
+    if (!src) return
+    for (var name in src) {
+      if (!Object.prototype.hasOwnProperty.call(src, name)) continue
+      var inner = src[name]
+      if (!inner || typeof inner !== "object") continue
+      var copy = {}
+      var any = false
+      for (var zone in inner) {
+        if (!Object.prototype.hasOwnProperty.call(inner, zone)) continue
+        var n = Math.round(Number(inner[zone]))
+        if (!isFinite(n) || n < 1 || n > 512) continue
+        copy[String(zone)] = n
+        any = true
+      }
+      if (any) out[String(name)] = copy
+    }
+  }
+  take(DEFAULT_ZONES)
+  take(settingZones)
+  return out
+}

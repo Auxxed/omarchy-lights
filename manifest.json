@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "auxxed.lights",
+  "name": "Lights",
+  "version": "1.0.0",
+  "author": "Auxxed",
+  "license": "MIT",
+  "description": "One color for the keyboard, motherboard, graphics card and memory. Follows the theme. Hardware effects only.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Lights",
+    "description": "Theme-colored lighting. Left click opens the panel, right click turns the lights off.",
+    "category": "System",
+    "aliases": ["rgb", "lights", "openrgb"],
+    "allowMultiple": false,
+    "defaultSection": "left",
+    "defaults": {
+      "themeSync": true,
+      "vivid": false,
+      "look": "solid",
+      "lightsOn": true
+    },
+    "schema": [
+      {
+        "key": "themeSync",
+        "type": "boolean",
+        "label": "Follow the theme accent",
+        "description": "Paint every included device with the theme accent when the theme changes.",
+        "defaultValue": true
+      },
+      {
+        "key": "vivid",
+        "type": "boolean",
+        "label": "Stronger accent on LEDs",
+        "description": "Lift a muted accent so it still reads on LEDs. Off sends the exact accent.",
+        "defaultValue": false
+      }
+    ]
+  }
+}
