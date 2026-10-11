@@ -16,8 +16,12 @@ Commands:
     {"op":"refresh"}
     {"op":"paint","color":"#rrggbb","look":"solid"|"breathe","brightness":0-100,
      "groups":{"keyboard":true,"board":false,...},
+     "colors":{"gpu":"#rrggbb",...},
      "zones":{"Device Name":{"Zone":32}}}
     {"op":"quit"}
+
+colors gives a group its own color in place of the shared one. Brightness
+applies to every group the same.
 
 paint turns a group off by painting it black through a color mode. The
 controller's own Off mode can drop the ARGB data line, and fans with a
@@ -623,13 +627,14 @@ class Bridge:
             raise CommandError(self.error or "not connected")
         self.last_paint = request
         self.ensure_zones(request["zones"])
-        color = scale(request["color"], request["brightness"])
+        own = request.get("colors") or {}
         errors = []
         for dev in self.devices:
             gid = group_id(dev)
             if not gid:
                 continue
             enabled = request["groups"].get(gid, True)
+            color = scale(own.get(gid, request["color"]), request["brightness"])
             try:
                 self.paint_device(dev, color if enabled else "#000000", request["look"])
             except CommandError as exc:
@@ -657,6 +662,19 @@ def parse_groups(value):
         if not isinstance(enabled, bool):
             raise CommandError("invalid groups")
         out[key] = enabled
+    return out
+
+
+def parse_colors(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > 16:
+        raise CommandError("invalid colors")
+    out = {}
+    for key, color in value.items():
+        if not isinstance(key, str) or key not in GROUP_ORDER:
+            raise CommandError("invalid colors")
+        out[key] = parse_hex(color)
     return out
 
 
@@ -703,6 +721,7 @@ def parse_paint(cmd):
         "look": look,
         "brightness": parse_brightness(cmd.get("brightness")),
         "groups": parse_groups(cmd.get("groups")),
+        "colors": parse_colors(cmd.get("colors")),
         "zones": parse_zones(cmd.get("zones")),
     }
 

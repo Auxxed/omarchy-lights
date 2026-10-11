@@ -1,8 +1,9 @@
 # Lights
 
-One color for the keyboard, the motherboard, the graphics card and the memory.
-The four RAM sticks are one switch. The color follows the Omarchy theme, or
-any color you pick.
+One color for the keyboard, the motherboard, the graphics card and the memory,
+or a color of its own for any of them. The four RAM sticks are one switch.
+The color follows the Omarchy theme, or any color you pick, and whole setups
+can be saved as scenes.
 
 This is a personal replacement for OmaRGB on this PC. It talks to the OpenRGB
 server that is already running on `127.0.0.1:6742`. It does not install
@@ -19,9 +20,20 @@ whose own firmware has that mode.
   chips are fixed colors. The two strips pick any hue and how saturated it is.
   The slider sets the brightness. Each device row shows the color the
   controller reports, and clicking a row turns that device on or off.
+- **Own colors:** click a device's color dot. The chips and strips then set
+  that device's color only, and the header says which one. The `=` chip puts
+  it back on the shared color. Click the dot again, press Done or Esc to go
+  back. The small dot on each device is what the hardware reports.
+- **Scenes:** a scene saves the color (or theme follow), brightness, look,
+  which devices are lit and their own colors. Click one to apply it; the one
+  the lights match is highlighted. `+` saves the current lights under a name,
+  and saving under an existing name replaces it. Right click deletes. Night
+  and Everything are there until you save or delete your first scene.
 - **Keys in the panel:** `o` power, `t` theme follow, `b` solid or breathe,
   `[` and `]` hue, left and right brightness (also `-` and `=`), `j`/`k` or
-  up/down to move between devices, Enter to switch the highlighted one.
+  up/down to move between devices, Enter to switch the highlighted one, `c` to
+  give the highlighted one its own color, `s` to save a scene, `1`–`9` to
+  apply one.
 
 Dragging a strip or the slider changes the hardware live. The setting is
 written to `shell.json` once you let go.
@@ -46,8 +58,18 @@ omarchy-shell lights off
 omarchy-shell lights color ff8800    # a fixed color, stops following the theme
 omarchy-shell lights theme           # follow the theme again
 omarchy-shell lights brightness 40
-omarchy-shell lights status          # JSON: on, color, brightness, ...
+omarchy-shell lights deviceColor gpu 00ff00   # gpu gets its own color
+omarchy-shell lights deviceColor gpu reset    # back to the shared color
+omarchy-shell lights resetColors              # every device back to shared
+omarchy-shell lights scene Night              # apply a scene (any case)
+omarchy-shell lights saveScene "Movie"        # save the current lights
+omarchy-shell lights deleteScene Movie
+omarchy-shell lights scenes                   # JSON list of names
+omarchy-shell lights status          # JSON: on, color, brightness, scene, ...
 ```
+
+Device names for `deviceColor` are `keyboard`, `board`, `gpu`, `memory`,
+`cooler`, `strips`, `mouse` and `headset`.
 
 These work well as Hyprland bindings, for example
 `bind = SUPER ALT, L, exec, omarchy-shell lights lights`.
@@ -68,10 +90,11 @@ in `~/.config/omarchy/shell.json`.
 ## Tests
 
 ```bash
-python3 -I tests/test_lights.py
+python3 -I tests/test_lights.py   # the bridge, against a fake OpenRGB server
+node tests/test_model.js          # scenes and per-device colors
 ```
 
-They use a fake OpenRGB server and never touch the real one.
+Neither touches the real OpenRGB server.
 
 ## Removing
 
@@ -82,7 +105,8 @@ omarchy plugin remove auxxed.lights
 
 Removal drops the widget and its entry in `~/.config/omarchy/shell.json`.
 That entry is the only place the plugin stores anything: whether the lights
-are on, which groups are included, the last chosen color and the brightness.
+are on, which groups are included, the last chosen color, the brightness,
+each device's own color and the scenes.
 OpenRGB and its own settings stay installed.
 
 ## License

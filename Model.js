@@ -173,3 +173,105 @@ function dimmed(hex, brightness) {
   var f = clamp(brightness, 0, 100) / 100
   return "#" + hex2(c.r * f) + hex2(c.g * f) + hex2(c.b * f)
 }
+
+// Per-device colors: a map of group id to "#rrggbb". Anything else is
+// dropped, so a hand-edited shell.json can never send junk to the bridge.
+function cleanColors(raw) {
+  var out = {}
+  if (!raw || typeof raw !== "object") return out
+  for (var i = 0; i < GROUP_IDS.length; i++) {
+    var id = GROUP_IDS[i]
+    var hex = hexOf(raw[id])
+    if (hex !== "") out[id] = hex
+  }
+  return out
+}
+
+function cleanGroups(raw) {
+  var out = {}
+  for (var i = 0; i < GROUP_IDS.length; i++) {
+    var id = GROUP_IDS[i]
+    out[id] = !(raw && raw[id] === false)
+  }
+  return out
+}
+
+var MAX_SCENES = 9
+
+// Seeds shown until the first scene is saved or deleted.
+var DEFAULT_SCENES = [
+  {
+    name: "Night", themeSync: false, color: "#ffb020", brightness: 25, look: "solid",
+    groups: { keyboard: true, board: false, gpu: false, memory: false, cooler: false, strips: false, mouse: true, headset: true },
+    colors: {}
+  },
+  {
+    name: "Everything", themeSync: true, color: "", brightness: 100, look: "solid",
+    groups: {}, colors: {}
+  }
+]
+
+function sceneName(value) {
+  var text = plain(value, 24).replace(/^\s+|\s+$/g, "").replace(/\s+/g, " ")
+  return text
+}
+
+// A scene is everything the panel sets except power: the shared color (or
+// the theme), brightness, look, which devices are lit and their own colors.
+function cleanScene(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var name = sceneName(raw.name)
+  if (name === "") return null
+  var n = Math.round(Number(raw.brightness))
+  return {
+    name: name,
+    themeSync: raw.themeSync !== false,
+    color: hexOf(raw.color),
+    brightness: isFinite(n) ? clamp(n, 5, 100) : 100,
+    look: raw.look === "breathe" ? "breathe" : "solid",
+    groups: cleanGroups(raw.groups),
+    colors: cleanColors(raw.colors)
+  }
+}
+
+function cleanScenes(raw) {
+  if (raw === undefined || raw === null) raw = DEFAULT_SCENES
+  var out = []
+  if (!raw || typeof raw.length !== "number") return out
+  var seen = {}
+  for (var i = 0; i < raw.length && out.length < MAX_SCENES; i++) {
+    var scene = cleanScene(raw[i])
+    if (!scene) continue
+    var key = scene.name.toLowerCase()
+    if (seen[key]) continue
+    seen[key] = true
+    out.push(scene)
+  }
+  return out
+}
+
+function findScene(list, name) {
+  var key = sceneName(name).toLowerCase()
+  if (key === "") return -1
+  for (var i = 0; i < list.length; i++) if (list[i].name.toLowerCase() === key) return i
+  return -1
+}
+
+function sameMap(a, b) {
+  var k
+  for (k in a) if (a[k] !== b[k]) return false
+  for (k in b) if (a[k] !== b[k]) return false
+  return true
+}
+
+// Whether the lights are showing this scene. A scene that follows the theme
+// matches whatever the accent is; a fixed one has to match its color too.
+function sceneMatches(scene, state) {
+  if (!scene || !state) return false
+  if (scene.themeSync !== state.themeSync) return false
+  if (!scene.themeSync && scene.color !== state.color) return false
+  return scene.brightness === state.brightness
+    && scene.look === state.look
+    && sameMap(scene.groups, state.groups)
+    && sameMap(scene.colors, state.colors)
+}

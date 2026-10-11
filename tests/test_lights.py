@@ -183,6 +183,31 @@ class Paint(unittest.TestCase):
         self.assertEqual(colors, {"keyboard": "#800000", "gpu": "#000000"})
         self.assertEqual(b.last_paint["brightness"], 50)
 
+    def test_a_group_can_have_its_own_color(self):
+        kb = device("keyboard", [mode("Direct", 1, 0)])
+        gpu = device("gpu", [mode("Direct", 1, 0)])
+        ram = device("dram", [mode("Static", 2, 0)])
+        b = self.bridge_with(kb, gpu, ram)
+        request = paint_request("#ff0000", 50, {"memory": False})
+        request["colors"] = {"gpu": "#00ff00", "memory": "#0000ff"}
+        state = b.paint(request)
+        colors = {g["id"]: g["color"] for g in state["groups"]}
+        # Brightness dims the own color too; a dark group stays dark.
+        self.assertEqual(colors, {"keyboard": "#800000", "gpu": "#008000", "memory": "#000000"})
+
+
+class Colors(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(lights.parse_colors(None), {})
+        self.assertEqual(lights.parse_colors({"gpu": "#ABCDEF"}), {"gpu": "#abcdef"})
+        for bad in ([], {"Graphics": "#ffffff"}, {"gpu": "red"}, {"gpu": None}):
+            with self.assertRaises(lights.CommandError):
+                lights.parse_colors(bad)
+
+    def test_paint_command_carries_colors(self):
+        req = lights.parse_paint({"op": "paint", "color": "#ffffff", "colors": {"keyboard": "#ff0000"}})
+        self.assertEqual(req["colors"], {"keyboard": "#ff0000"})
+
 
 def controller_blob(type_index, name, leds):
     """A minimal protocol 4 controller data packet with one per-LED mode."""

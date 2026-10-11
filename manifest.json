@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "auxxed.lights",
   "name": "Lights",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Auxxed",
   "license": "MIT",
-  "description": "One color for the keyboard, motherboard, graphics card and memory. Follows the theme or any color you pick, with brightness. Hardware effects only.",
+  "description": "One color for the keyboard, motherboard, graphics card and memory, or a color of its own for each. Follows the theme or any color you pick, with brightness and saved scenes. Hardware effects only.",
   "kinds": [
     "service",
     "bar-widget"
@@ -21,7 +21,8 @@
     "aliases": [
       "rgb",
       "lights",
-      "openrgb"
+      "openrgb",
+      "scenes"
     ],
     "allowMultiple": false,
     "defaultSection": "left",
@@ -46,6 +47,26 @@
         "label": "Stronger accent on LEDs",
         "description": "Lift a muted accent so it still reads on LEDs. Off sends the exact accent.",
         "defaultValue": false
+      },
+      {
+        "key": "brightness",
+        "type": "integer",
+        "label": "Brightness (%)",
+        "min": 5,
+        "max": 100,
+        "step": 5,
+        "defaultValue": 100
+      },
+      {
+        "key": "look",
+        "type": "enum",
+        "label": "Look",
+        "options": [
+          "solid",
+          "breathe"
+        ],
+        "defaultValue": "solid",
+        "description": "Breathe runs in the firmware of devices that have it. The keyboard stays solid."
       }
     ]
   }
