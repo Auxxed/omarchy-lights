@@ -282,7 +282,10 @@ Panel {
     target: root.service
     ignoreUnknownSignals: true
     function onConnectedChanged() { if (root.connected) root.pushSoon() }
-    function onOwnerChanged() { root.claim() }
+    // Deferred: on shell exit the old leader clears owner from its
+    // onDestruction, and claiming synchronously would build the IpcHandler
+    // mid-teardown and segfault quickshell. A queued call never runs then.
+    function onOwnerChanged() { Qt.callLater(root.claim) }
   }
 
   Loader {
