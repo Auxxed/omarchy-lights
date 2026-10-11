@@ -7,9 +7,9 @@ can be saved as scenes.
 
 This is a personal replacement for OmaRGB on this PC. It talks to the OpenRGB
 server that is already running on `127.0.0.1:6742`. It does not install
-packages, start that server, or animate the keyboard in software. The Apex 7
-only exposes a solid color to OpenRGB, so breathing is sent only to devices
-whose own firmware has that mode.
+packages, start that server, or animate anything in software. Effects are the
+devices' own firmware modes. The Apex 7 only exposes a solid color to
+OpenRGB, so it always stays solid.
 
 ## Using it
 
@@ -20,16 +20,24 @@ whose own firmware has that mode.
   chips are fixed colors. The two strips pick any hue and how saturated it is.
   The slider sets the brightness. Each device row shows the color the
   controller reports, and clicking a row turns that device on or off.
-- **Own colors:** click a device's color dot. The chips and strips then set
-  that device's color only, and the header says which one. The `=` chip puts
-  it back on the shared color. Click the dot again, press Done or Esc to go
+- **Effects:** Solid, Breathe, Flash, Double flash, Chase, Cycle, Rainbow and
+  Random. Only effects that some lit device can do are offered. A device
+  without the chosen effect uses a close stand-in (the card and the board have
+  no Rainbow, so they cycle) or stays solid, and its row says so. Cycle,
+  Rainbow and Random bring their own colors, so the color controls fade while
+  one is picked. The speed slider appears while anything moves.
+- **Own colors and effects:** click a device's color dot. The chips, strips
+  and effect buttons then set that device only, and the header says which
+  one. The `=` chip and "Same as the rest" put it back on the shared color
+  and effect. Click the dot again, press Done or Esc to go
   back. The small dot on each device is what the hardware reports.
-- **Scenes:** a scene saves the color (or theme follow), brightness, look,
-  which devices are lit and their own colors. Click one to apply it; the one
+- **Scenes:** a scene saves the color (or theme follow), brightness, effect
+  and speed, which devices are lit, and their own colors and effects. Click one to apply it; the one
   the lights match is highlighted. `+` saves the current lights under a name,
   and saving under an existing name replaces it. Right click deletes. Night
   and Everything are there until you save or delete your first scene.
-- **Keys in the panel:** `o` power, `t` theme follow, `b` solid or breathe,
+- **Keys in the panel:** `o` power, `t` theme follow, `e` next effect (`E`
+  back), `,` and `.` slower and faster,
   `[` and `]` hue, left and right brightness (also `-` and `=`), `j`/`k` or
   up/down to move between devices, Enter to switch the highlighted one, `c` to
   give the highlighted one its own color, `s` to save a scene, `1`–`9` to
@@ -61,6 +69,12 @@ omarchy-shell lights brightness 40
 omarchy-shell lights deviceColor gpu 00ff00   # gpu gets its own color
 omarchy-shell lights deviceColor gpu reset    # back to the shared color
 omarchy-shell lights resetColors              # every device back to shared
+omarchy-shell lights effect rainbow           # shared effect
+omarchy-shell lights deviceEffect gpu breathe # the card breathes on its own
+omarchy-shell lights deviceEffect gpu reset
+omarchy-shell lights resetEffects
+omarchy-shell lights speed 70                 # 0 slowest, 100 fastest
+omarchy-shell lights effects                  # JSON: what each device can do
 omarchy-shell lights scene Night              # apply a scene (any case)
 omarchy-shell lights saveScene "Movie"        # save the current lights
 omarchy-shell lights deleteScene Movie
@@ -68,7 +82,9 @@ omarchy-shell lights scenes                   # JSON list of names
 omarchy-shell lights status          # JSON: on, color, brightness, scene, ...
 ```
 
-Device names for `deviceColor` are `keyboard`, `board`, `gpu`, `memory`,
+Effect names are `solid`, `breathe`, `flash`, `doubleflash`, `chase`,
+`cycle`, `rainbow` and `random`. Device names for `deviceColor` and
+`deviceEffect` are `keyboard`, `board`, `gpu`, `memory`,
 `cooler`, `strips`, `mouse` and `headset`.
 
 These work well as Hyprland bindings, for example
@@ -78,9 +94,13 @@ These work well as Hyprland bindings, for example
 
 The motherboard and the memory use Static for a solid color. Direct on this
 board can disagree with Static about red and green. The graphics card and the
-keyboard use Direct, which is the solid mode they actually have. A mode that
-is already active is not written again, only its LED colors, so dragging a
-strip does not make the RAM flicker.
+keyboard use Direct, which is the solid mode they actually have. A mode is
+only written when it would change, so dragging a strip does not make the RAM
+flicker or restart a running effect. Speed is mapped from each mode's slowest
+to its fastest; the RAM and the board count that range backwards. Effects
+that bring their own colors are dimmed through the mode's own brightness
+where the device has one (the board and the card's Spectrum Cycle); the RAM
+effects of that kind run at full brightness.
 
 While a lighting header still reports zero LEDs, the plugin sets D_LED1 to 29
 and D_LED2 to 32 on the Z590 AORUS PRO AX. A header that already has a length

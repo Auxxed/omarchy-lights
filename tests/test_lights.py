@@ -196,6 +196,117 @@ class Paint(unittest.TestCase):
         self.assertEqual(colors, {"keyboard": "#800000", "gpu": "#008000", "memory": "#000000"})
 
 
+def fx(name, color_mode, index, flags=0, speed=(0, 0), bright=(0, 0)):
+    m = mode(name, color_mode, index)
+    m["flags"] = flags
+    m["speedMin"], m["speedMax"] = speed
+    m["speed"] = speed[0]
+    m["brightnessMin"], m["brightnessMax"] = bright
+    m["brightness"] = bright[1]
+    return m
+
+
+SPEED = lights.MODE_FLAG_HAS_SPEED
+BRIGHT = lights.MODE_FLAG_HAS_BRIGHTNESS
+PER_LED = lights.MODE_FLAG_HAS_PER_LED_COLOR
+
+
+def ram():
+    # Like the ENE sticks here: speed runs backwards, from 4 (slow) to 0.
+    return device("dram", [fx("Direct", 1, 0, PER_LED), fx("Static", 1, 1, PER_LED),
+                           fx("Breathing", 1, 2, PER_LED | SPEED, (4, 0)),
+                           fx("Spectrum Cycle", 0, 3, SPEED, (4, 0)),
+                           fx("Rainbow", 0, 4, SPEED, (4, 0))])
+
+
+def gpu():
+    return device("gpu", [fx("Direct", 1, 0, PER_LED | BRIGHT, bright=(0, 99)),
+                          fx("Color Cycle", 0, 1, SPEED, (0, 9)),
+                          fx("Spectrum Cycle", 0, 2, SPEED | BRIGHT, (0, 9), (0, 99))])
+
+
+class Effects(unittest.TestCase):
+    def test_effects_of_each_device(self):
+        self.assertEqual(lights.effects_of(ram()), ["solid", "breathe", "cycle", "rainbow"])
+        self.assertEqual(lights.effects_of(gpu()), ["solid", "cycle", "rainbow"])
+        self.assertEqual(lights.effects_of(device("keyboard", [mode("Direct", 1, 0)])), ["solid"])
+
+    def test_close_stand_in_then_solid(self):
+        # No Rainbow on the card: Spectrum Cycle stands in. No effect at all
+        # on the keyboard: it stays on its solid mode.
+        self.assertEqual(lights.choose_mode(gpu(), "rainbow")["name"], "Spectrum Cycle")
+        self.assertEqual(lights.choose_mode(device("keyboard", [mode("Direct", 1, 0)]), "rainbow")["name"], "Direct")
+
+    def test_speed_maps_slow_to_fast_either_way(self):
+        rainbow = lights.choose_mode(ram(), "rainbow")
+        self.assertEqual(lights.tune(rainbow, None, 0)["speed"], 4)
+        self.assertEqual(lights.tune(rainbow, None, 100)["speed"], 0)
+        cycle = lights.choose_mode(gpu(), "cycle")
+        self.assertEqual(lights.tune(cycle, None, 100)["speed"], 9)
+
+    def test_brightness_goes_to_the_mode_only_when_color_cannot_carry_it(self):
+        spectrum = lights.choose_mode(gpu(), "rainbow")
+        self.assertEqual(lights.tune(spectrum, None, 50, 50)["brightness"], 50)
+        direct = gpu()["modes"][0]
+        self.assertEqual(lights.tune(direct, "#ff0000", 50, 50)["brightness"], 99)
+
+    def test_fold_groups_reports_effects(self):
+        state = lights.fold_groups([ram(), ram(), gpu()])
+        self.assertEqual({g["id"]: g["effects"] for g in state},
+                         {"gpu": ["solid", "cycle", "rainbow"], "memory": ["solid", "breathe", "cycle", "rainbow"]})
+
+    def test_parse(self):
+        req = lights.parse_paint({"op": "paint", "color": "#ffffff", "look": "rainbow", "speed": 80,
+                                  "effects": {"keyboard": "solid", "gpu": "cycle"}})
+        self.assertEqual((req["look"], req["speed"], req["effects"]), ("rainbow", 80, {"keyboard": "solid", "gpu": "cycle"}))
+        self.assertEqual(lights.parse_paint({"op": "paint", "color": "#ffffff"})["speed"], 50)
+        for bad in ({"look": "disco"}, {"effects": {"gpu": "disco"}}, {"effects": {"Graphics": "cycle"}},
+                    {"speed": 101}, {"speed": True}):
+            cmd = {"op": "paint", "color": "#ffffff"}
+            cmd.update(bad)
+            with self.assertRaises(lights.CommandError):
+                lights.parse_paint(cmd)
+
+
+class EffectPaint(Paint):
+    def test_mode_is_written_once_then_only_on_change(self):
+        stick = ram()
+        stick["activeMode"] = 1
+        b = self.bridge_with(stick)
+        request = paint_request("#ff0000")
+        request.update({"look": "rainbow", "speed": 50})
+        b.paint(request)
+        self.assertEqual(b.sock.sent, [lights.PKT_RGBCONTROLLER_UPDATEMODE])
+        b.sock.sent.clear()
+        request = dict(request, color="#00ff00")   # a color drag does not restart it
+        b.paint(request)
+        self.assertEqual(b.sock.sent, [])
+        b.paint(dict(request, speed=90))
+        self.assertEqual(b.sock.sent, [lights.PKT_RGBCONTROLLER_UPDATEMODE])
+
+    def test_own_effect_beats_the_shared_one(self):
+        card, stick = gpu(), ram()
+        b = self.bridge_with(card, stick)
+        request = paint_request("#ff0000")
+        request.update({"look": "breathe", "effects": {"gpu": "cycle"}})
+        b.paint(request)
+        self.assertEqual((card["modeName"], stick["modeName"]), ("Spectrum Cycle", "Breathing"))
+
+    def test_off_is_solid_black_even_with_an_effect(self):
+        stick = ram()
+        b = self.bridge_with(stick)
+        request = paint_request("#ff0000", groups={"memory": False})
+        request["look"] = "rainbow"
+        b.paint(request)
+        self.assertEqual((stick["modeName"], stick["color"]), ("Static", "#000000"))
+
+    def test_active_direct_is_not_rewritten(self):
+        kb = device("keyboard", [mode("Direct", 1, 0)])
+        b = self.bridge_with(kb)
+        b.paint(paint_request())
+        self.assertEqual(b.sock.sent, [lights.PKT_RGBCONTROLLER_UPDATELEDS])
+
+
 class Colors(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(lights.parse_colors(None), {})

@@ -5,7 +5,8 @@ The shell has no TCP sockets, so this process is the socket. It accepts one
 JSON command per line on stdin and writes one JSON event per line on stdout.
 
 It does not animate. Devices that only expose Direct (the Apex 7) get one
-solid frame. Breathing is sent only when the controller itself has that mode.
+solid frame. Effects (breathe, cycle, rainbow, ...) are the controllers' own
+firmware modes; a device without the effect, or a close stand-in, stays solid.
 Four RAM sticks that share a name stay four devices and one group.
 
 The last paint is kept and put back on its own when OpenRGB restarts, when
@@ -14,14 +15,17 @@ after the machine wakes from suspend, when the controllers have forgotten it.
 
 Commands:
     {"op":"refresh"}
-    {"op":"paint","color":"#rrggbb","look":"solid"|"breathe","brightness":0-100,
+    {"op":"paint","color":"#rrggbb","look":<effect>,"brightness":0-100,"speed":0-100,
      "groups":{"keyboard":true,"board":false,...},
      "colors":{"gpu":"#rrggbb",...},
+     "effects":{"memory":"rainbow",...},
      "zones":{"Device Name":{"Zone":32}}}
     {"op":"quit"}
 
-colors gives a group its own color in place of the shared one. Brightness
-applies to every group the same.
+colors and effects give a group its own color or effect in place of the
+shared one. Brightness and speed apply to every group the same. speed runs
+from each mode's slowest (0) to its fastest (100); some controllers count
+that range backwards, which the mapping hides.
 
 paint turns a group off by painting it black through a color mode. The
 controller's own Off mode can drop the ARGB data line, and fans with a
@@ -57,8 +61,32 @@ PKT_RGBCONTROLLER_RESIZEZONE = 1000
 PKT_RGBCONTROLLER_UPDATELEDS = 1050
 PKT_RGBCONTROLLER_UPDATEMODE = 1101
 
+MODE_FLAG_HAS_SPEED = 1 << 0
+MODE_FLAG_HAS_BRIGHTNESS = 1 << 4
+MODE_FLAG_HAS_PER_LED_COLOR = 1 << 5
+MODE_FLAG_HAS_MODE_SPECIFIC_COLOR = 1 << 6
+MODE_FLAG_HAS_RANDOM_COLOR = 1 << 7
+
+MODE_COLORS_NONE = 0
 MODE_COLORS_PER_LED = 1
 MODE_COLORS_MODE_SPECIFIC = 2
+MODE_COLORS_RANDOM = 3
+
+# Effects by fixed id. Each lists firmware mode names to try, best first; a
+# later name is a close stand-in on hardware without the first. "color" means
+# the effect wears the chosen color and needs a mode that takes one.
+EFFECTS = {
+    "solid": {"names": (), "color": True},
+    "breathe": {"names": ("breathing", "breath"), "color": True},
+    "flash": {"names": ("flashing", "flash", "blinking"), "color": True},
+    "doubleflash": {"names": ("dual flashing", "double flash", "flashing"), "color": True},
+    "chase": {"names": ("chase", "chase fade", "running"), "color": True},
+    "cycle": {"names": ("spectrum cycle", "color cycle", "spectrum"), "color": False},
+    "rainbow": {"names": ("rainbow", "rainbow wave", "wave", "spectrum cycle", "color cycle"), "color": False},
+    "random": {"names": ("random flicker", "random"), "color": False},
+}
+
+EFFECT_ORDER = ["solid", "breathe", "flash", "doubleflash", "chase", "cycle", "rainbow", "random"]
 
 DEVICE_TYPES = [
     "motherboard", "dram", "gpu", "cooler", "ledstrip", "keyboard", "mouse",
@@ -128,13 +156,38 @@ def group_id(dev):
     return GROUP_OF_TYPE.get(dev.get("typeName"), "")
 
 
-def _by_name(dev):
+def takes_color(mode):
+    flags = int(mode.get("flags") or 0)
+    return bool(mode.get("acceptsColor")) or bool(flags & (MODE_FLAG_HAS_PER_LED_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR))
+
+
+def _by_name(dev, colored=True):
     found = {}
     for mode in dev.get("modes") or []:
-        if not mode.get("acceptsColor"):
+        if colored and not takes_color(mode):
             continue
         found.setdefault(str(mode.get("name") or "").strip().lower(), mode)
     return found
+
+
+def effect_mode(dev, effect):
+    """The firmware mode for an effect other than solid, or None."""
+    spec = EFFECTS.get(effect)
+    if not spec or effect == "solid":
+        return None
+    names = _by_name(dev, colored=spec["color"])
+    for key in spec["names"]:
+        if key in names:
+            return names[key]
+    return None
+
+
+def effects_of(dev):
+    out = ["solid"]
+    for effect in EFFECT_ORDER[1:]:
+        if effect_mode(dev, effect) is not None:
+            out.append(effect)
+    return out
 
 
 def choose_mode(dev, look):
@@ -144,11 +197,11 @@ def choose_mode(dev, look):
     ignores the red/green swap OpenRGB recorded for the zone, and Static
     honors it. The keyboard and GPU have Direct as their solid color mode.
     """
+    if look != "solid":
+        found = effect_mode(dev, look)
+        if found is not None:
+            return found
     names = _by_name(dev)
-    if look == "breathe":
-        for key in ("breathing", "breath"):
-            if key in names:
-                return names[key]
     kind = dev.get("typeName")
     order = ("static", "direct", "custom") if kind in ("motherboard", "dram") else ("direct", "static", "custom")
     for key in order:
@@ -161,8 +214,7 @@ def choose_mode(dev, look):
 
 
 def can_breathe(dev):
-    names = _by_name(dev)
-    return "breathing" in names or "breath" in names
+    return effect_mode(dev, "breathe") is not None
 
 
 def fold_groups(devices):
@@ -173,7 +225,7 @@ def fold_groups(devices):
             continue
         bucket = buckets.get(gid)
         if bucket is None:
-            bucket = {"id": gid, "count": 0, "colors": [], "modes": [], "canBreathe": False}
+            bucket = {"id": gid, "count": 0, "colors": [], "modes": [], "canBreathe": False, "effects": set()}
             buckets[gid] = bucket
         bucket["count"] += 1
         color = dev.get("color") or ""
@@ -184,6 +236,7 @@ def fold_groups(devices):
             bucket["modes"].append(mode)
         if can_breathe(dev):
             bucket["canBreathe"] = True
+        bucket["effects"].update(effects_of(dev))
     ordered = []
     for gid in GROUP_ORDER:
         bucket = buckets.get(gid)
@@ -204,6 +257,7 @@ def fold_groups(devices):
             "color": color,
             "mode": _public_mode(mode),
             "canBreathe": bucket["canBreathe"],
+            "effects": [e for e in EFFECT_ORDER if e in bucket["effects"]],
         })
     return ordered
 
@@ -385,6 +439,29 @@ def parse_controller(data, version, index):
         "color": color,
         "modeName": active["name"] if active else "",
     }
+
+
+def between(lo, hi, percent):
+    """A point percent of the way from lo to hi, whichever is larger."""
+    lo, hi = int(lo), int(hi)
+    return int(round(lo + (hi - lo) * max(0, min(100, percent)) / 100.0))
+
+
+def tune(mode, color, speed=None, brightness=None):
+    """The mode as it should be sent: color mode, speed and, for effects that
+    ignore color, brightness. None leaves a value as the controller has it."""
+    mode = dict(mode)
+    flags = int(mode.get("flags") or 0)
+    if color is not None and mode["colorMode"] not in (MODE_COLORS_PER_LED, MODE_COLORS_MODE_SPECIFIC):
+        if flags & MODE_FLAG_HAS_MODE_SPECIFIC_COLOR:
+            mode["colorMode"] = MODE_COLORS_MODE_SPECIFIC
+        elif flags & MODE_FLAG_HAS_PER_LED_COLOR:
+            mode["colorMode"] = MODE_COLORS_PER_LED
+    if speed is not None and flags & MODE_FLAG_HAS_SPEED:
+        mode["speed"] = between(mode["speedMin"], mode["speedMax"], speed)
+    if brightness is not None and color is None and flags & MODE_FLAG_HAS_BRIGHTNESS:
+        mode["brightness"] = between(mode["brightnessMin"], mode["brightnessMax"], brightness)
+    return mode
 
 
 def mode_payload(mode, version, color):
@@ -607,20 +684,28 @@ class Bridge:
         if changed:
             self.refresh_all()
 
-    def paint_device(self, dev, color, look):
+    def paint_device(self, dev, color, look, speed=None, brightness=None):
         mode = choose_mode(dev, "solid" if color == "#000000" else look)
         if mode is None:
             raise CommandError("no color mode")
-        per_led = mode["colorMode"] == MODE_COLORS_PER_LED
-        # A per-LED mode that is already active only needs new LED colors.
-        # Rewriting the mode on every step of a slider makes the RAM flicker.
-        if not per_led or dev.get("activeMode") != mode["index"]:
-            self.send(dev["index"], PKT_RGBCONTROLLER_UPDATEMODE, mode_payload(mode, self.version, color))
+        wears = takes_color(mode)
+        tuned = tune(mode, color if wears else None, speed, brightness)
+        per_led = tuned["colorMode"] == MODE_COLORS_PER_LED
+        # Only write the mode when it would change something. Rewriting it on
+        # every step of a slider makes the RAM flicker and restarts effects.
+        # Until something is sent, the controller has the mode as reported.
+        payload = mode_payload(tuned, self.version, color if wears else None)
+        sent = dev.get("sentMode")
+        if sent is None and dev.get("activeMode") == mode["index"]:
+            sent = mode_payload(mode, self.version, None)
+        if payload != sent:
+            self.send(dev["index"], PKT_RGBCONTROLLER_UPDATEMODE, payload)
+            dev["sentMode"] = payload
         if per_led and dev["ledCount"]:
             self.send(dev["index"], PKT_RGBCONTROLLER_UPDATELEDS, leds_payload(color, dev["ledCount"]))
         dev["activeMode"] = mode["index"]
         dev["modeName"] = mode["name"]
-        dev["color"] = color
+        dev["color"] = color if wears else ""
 
     def paint(self, request):
         if self.sock is None:
@@ -628,6 +713,7 @@ class Bridge:
         self.last_paint = request
         self.ensure_zones(request["zones"])
         own = request.get("colors") or {}
+        own_effects = request.get("effects") or {}
         errors = []
         for dev in self.devices:
             gid = group_id(dev)
@@ -636,7 +722,9 @@ class Bridge:
             enabled = request["groups"].get(gid, True)
             color = scale(own.get(gid, request["color"]), request["brightness"])
             try:
-                self.paint_device(dev, color if enabled else "#000000", request["look"])
+                self.paint_device(dev, color if enabled else "#000000",
+                                  own_effects.get(gid, request["look"]),
+                                  request.get("speed", 50), request["brightness"])
             except CommandError as exc:
                 errors.append(clean_error(exc))
         self.error = errors[0] if errors else ""
@@ -678,6 +766,29 @@ def parse_colors(value):
     return out
 
 
+def parse_effects(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > 16:
+        raise CommandError("invalid effects")
+    out = {}
+    for key, effect in value.items():
+        if not isinstance(key, str) or key not in GROUP_ORDER or effect not in EFFECTS:
+            raise CommandError("invalid effects")
+        out[key] = effect
+    return out
+
+
+def parse_speed(value):
+    if value is None:
+        return 50
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise CommandError("invalid speed")
+    if value != value or value < 0 or value > 100:
+        raise CommandError("invalid speed")
+    return int(round(value))
+
+
 def parse_zones(value):
     merged = {}
     for name, zones in DEFAULT_ZONES.items():
@@ -714,7 +825,7 @@ def parse_brightness(value):
 
 def parse_paint(cmd):
     look = cmd.get("look", "solid")
-    if look not in ("solid", "breathe"):
+    if look not in EFFECTS:
         raise CommandError("invalid look")
     return {
         "color": parse_hex(cmd.get("color")),
@@ -722,6 +833,8 @@ def parse_paint(cmd):
         "brightness": parse_brightness(cmd.get("brightness")),
         "groups": parse_groups(cmd.get("groups")),
         "colors": parse_colors(cmd.get("colors")),
+        "effects": parse_effects(cmd.get("effects")),
+        "speed": parse_speed(cmd.get("speed")),
         "zones": parse_zones(cmd.get("zones")),
     }
 

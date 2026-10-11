@@ -50,4 +50,24 @@ test("a theme scene matches any accent, a fixed one needs its color", () => {
   assert.ok(!Model.sceneMatches(fixed, Object.assign({}, fixedState, { groups: Model.cleanGroups({ gpu: false }) })))
 })
 
+test("effects and speed are cleaned", () => {
+  assert.strictEqual(Model.cleanEffect("rainbow"), "rainbow")
+  assert.strictEqual(Model.cleanEffect("disco"), "solid")
+  assert.deepStrictEqual(Model.cleanEffects({ gpu: "cycle", memory: "disco", toaster: "rainbow" }), { gpu: "cycle" })
+  assert.strictEqual(Model.cleanSpeed(150), 100)
+  assert.strictEqual(Model.cleanSpeed("x"), 50)
+  const scene = Model.cleanScene({ name: "Old", look: "breathe" })
+  assert.strictEqual(scene.speed, 50)
+  assert.deepStrictEqual(scene.effects, {})
+})
+
+test("speed only matters to a scene that moves", () => {
+  const base = { themeSync: true, color: "", brightness: 100, groups: Model.cleanGroups({}), colors: {}, effects: {} }
+  const solid = Model.cleanScene({ name: "S", look: "solid", speed: 10 })
+  const moving = Model.cleanScene({ name: "M", look: "solid", speed: 10, effects: { memory: "rainbow" } })
+  assert.ok(Model.sceneMatches(solid, Object.assign({}, base, { look: "solid", speed: 90 })))
+  assert.ok(!Model.sceneMatches(moving, Object.assign({}, base, { look: "solid", speed: 90, effects: { memory: "rainbow" } })))
+  assert.ok(Model.sceneMatches(moving, Object.assign({}, base, { look: "solid", speed: 10, effects: { memory: "rainbow" } })))
+})
+
 console.log("Ran " + passed + " tests\n\nOK")

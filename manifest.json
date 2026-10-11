@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "auxxed.lights",
   "name": "Lights",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "Auxxed",
   "license": "MIT",
-  "description": "One color for the keyboard, motherboard, graphics card and memory, or a color of its own for each. Follows the theme or any color you pick, with brightness and saved scenes. Hardware effects only.",
+  "description": "One color for the keyboard, motherboard, graphics card and memory, or a color and effect of its own for each. Follows the theme or any color you pick, with brightness, firmware effects and saved scenes.",
   "kinds": [
     "service",
     "bar-widget"
@@ -22,7 +22,8 @@
       "rgb",
       "lights",
       "openrgb",
-      "scenes"
+      "scenes",
+      "effects"
     ],
     "allowMultiple": false,
     "defaultSection": "left",
@@ -31,7 +32,8 @@
       "vivid": false,
       "look": "solid",
       "lightsOn": true,
-      "brightness": 100
+      "brightness": 100,
+      "speed": 50
     },
     "schema": [
       {
@@ -60,13 +62,28 @@
       {
         "key": "look",
         "type": "enum",
-        "label": "Look",
+        "label": "Effect",
         "options": [
           "solid",
-          "breathe"
+          "breathe",
+          "flash",
+          "doubleflash",
+          "chase",
+          "cycle",
+          "rainbow",
+          "random"
         ],
         "defaultValue": "solid",
-        "description": "Breathe runs in the firmware of devices that have it. The keyboard stays solid."
+        "description": "Runs in each device's firmware. A device without the effect uses a close stand-in or stays solid."
+      },
+      {
+        "key": "speed",
+        "type": "integer",
+        "label": "Effect speed (%)",
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "defaultValue": 50
       }
     ]
   }

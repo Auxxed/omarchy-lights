@@ -41,7 +41,13 @@ Panel {
   }
   readonly property bool themeSync: setting("themeSync", true) !== false
   readonly property bool lightsOn: setting("lightsOn", true) !== false
-  readonly property string look: setting("look", "solid") === "breathe" ? "breathe" : "solid"
+  // The shared effect. The setting keeps its old name; "solid" and
+  // "breathe" from 1.x still mean what they did.
+  readonly property string look: Model.cleanEffect(setting("look", "solid"))
+  readonly property int storedSpeed: Model.cleanSpeed(setting("speed", 50))
+  readonly property int speed: preview && preview.speed !== undefined ? preview.speed : storedSpeed
+  readonly property var deviceEffects: Model.cleanEffects(setting("deviceEffects", ({})))
+  function effectOf(id) { return deviceEffects[id] !== undefined ? deviceEffects[id] : look }
   readonly property string storedColor: {
     var hex = Model.hexOf(setting("color", ""))
     return hex !== "" ? hex : deviceAccent
@@ -79,6 +85,14 @@ Panel {
     return out
   }
   readonly property int ownColorCount: Object.keys(deviceColors).length
+  // Devices with a color or an effect of their own.
+  readonly property int customCount: {
+    var seen = {}
+    var k
+    for (k in deviceColors) seen[k] = true
+    for (k in deviceEffects) seen[k] = true
+    return Object.keys(seen).length
+  }
 
   // What the chips and strips edit: "" for the shared color, or a group id.
   property string editTarget: ""
@@ -105,19 +119,77 @@ Panel {
       if (Model.GROUP_IDS.indexOf(id) < 0) continue
       var count = Math.round(Number(item.count))
       if (!isFinite(count) || count < 1 || count > 32) continue
+      var effects = ["solid"]
+      if (item.effects && typeof item.effects.length === "number") {
+        for (var e = 0; e < item.effects.length; e++) {
+          var fx = String(item.effects[e])
+          if (fx !== "solid" && Model.effectInfo(fx) && effects.indexOf(fx) < 0) effects.push(fx)
+        }
+      } else if (item.canBreathe === true) {
+        effects.push("breathe")
+      }
       out.push({
         id: id,
         count: count,
         color: Model.hexOf(item.color),
-        canBreathe: item.canBreathe === true
+        effects: effects
       })
     }
     return out
   }
 
-  readonly property bool anyBreathe: {
-    for (var i = 0; i < groups.length; i++) if (groups[i].canBreathe) return true
+  function groupInfo(id) {
+    for (var i = 0; i < groups.length; i++) if (groups[i].id === id) return groups[i]
+    return null
+  }
+
+  function supports(id, effect) {
+    var g = groupInfo(id)
+    return effect === "solid" || (g !== null && g.effects.indexOf(effect) >= 0)
+  }
+
+  // The effects on offer: the edited device's own, or any lit device's.
+  readonly property var effectChoices: {
+    var have = {}
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i]
+      if (editTarget !== "" ? g.id !== editTarget : !groupEnabled(g.id)) continue
+      for (var e = 0; e < g.effects.length; e++) have[g.effects[e]] = true
+    }
+    var out = []
+    for (var j = 0; j < Model.EFFECTS.length; j++) {
+      var fx = Model.EFFECTS[j]
+      if (fx.id === "solid" || have[fx.id]) out.push(fx)
+    }
+    return out
+  }
+
+  // The effect the controls are editing, and whether it moves at all.
+  readonly property string shownEffect: editTarget !== "" ? effectOf(editTarget) : look
+  readonly property bool editingOwnEffect: editTarget !== "" && deviceEffects[editTarget] !== undefined
+  readonly property bool anyMoving: {
+    if (!lightsOn) return false
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i]
+      if (!groupEnabled(g.id)) continue
+      var fx = effectOf(g.id)
+      if (fx !== "solid" && supports(g.id, fx)) return true
+    }
     return false
+  }
+
+  // Lit devices that cannot do the effect they were given, by name.
+  readonly property string unsupportedNote: {
+    var names = []
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i]
+      if (!groupEnabled(g.id)) continue
+      if (editTarget !== "" && g.id !== editTarget) continue
+      var fx = effectOf(g.id)
+      if (!supports(g.id, fx)) names.push(Model.groupLabel(g.id))
+    }
+    if (names.length === 0) return ""
+    return names.join(", ") + (names.length === 1 ? " has" : " have") + " no " + Model.effectLabel(shownEffect).toLowerCase() + " and " + (names.length === 1 ? "stays" : "stay") + " solid."
   }
 
   // The first chip is automatic: the theme accent for the shared color, or
@@ -145,8 +217,8 @@ Panel {
     if (groups.length === 0) return "No devices"
     var bits = [activeScene >= 0 ? scenes[activeScene].name
       : (themeSync && !(preview && preview.color) ? "Theme accent" : paintColor.toUpperCase())]
-    if (ownColorCount > 0) bits.push(ownColorCount + " own " + (ownColorCount === 1 ? "color" : "colors"))
-    if (look === "breathe") bits.push("Breathing")
+    if (look !== "solid") bits.push(Model.effectLabel(look))
+    if (customCount > 0) bits.push(customCount + " custom")
     return bits.join(" · ")
   }
 
@@ -160,8 +232,10 @@ Panel {
     color: Model.hexOf(storedColor),
     brightness: storedBrightness,
     look: look,
+    speed: storedSpeed,
     groups: Model.cleanGroups(setting("groups", ({}))),
-    colors: storedColors
+    colors: storedColors,
+    effects: deviceEffects
   })
   readonly property int activeScene: {
     if (!lightsOn || preview) return -1
@@ -183,8 +257,10 @@ Panel {
       themeSync: scene.themeSync,
       brightness: scene.brightness,
       look: scene.look,
+      speed: scene.speed,
       groups: scene.groups,
       deviceColors: scene.colors,
+      deviceEffects: scene.effects,
       lightsOn: true
     }
     if (scene.color !== "") values.color = scene.color
@@ -205,8 +281,10 @@ Panel {
       color: storedColor,
       brightness: storedBrightness,
       look: look,
+      speed: storedSpeed,
       groups: setting("groups", ({})),
-      colors: storedColors
+      colors: storedColors,
+      effects: deviceEffects
     })
     var list = sceneList()
     var at = Model.findScene(list, clean)
@@ -269,6 +347,8 @@ Panel {
       brightness: brightness,
       groups: groups,
       colors: deviceColors,
+      effects: deviceEffects,
+      speed: speed,
       zones: Model.zonesPayload(setting("zoneSizes", ({})))
     }
   }
@@ -320,6 +400,7 @@ Panel {
     }
     if (preview.colors) values.deviceColors = deviceColors
     if (preview.brightness !== undefined) values.brightness = preview.brightness
+    if (preview.speed !== undefined) values.speed = preview.speed
     preview = null
     persist(values)
   }
@@ -330,8 +411,46 @@ Panel {
   function followTheme() { persist({ themeSync: true, lightsOn: true }) }
 
   function setLook(value) {
-    if (value !== "solid" && value !== "breathe") return
+    if (!Model.effectInfo(value)) return false
     persist({ look: value, lightsOn: true })
+    return true
+  }
+
+  // "" puts a device back on the shared effect.
+  function setDeviceEffect(id, value) {
+    if (Model.GROUP_IDS.indexOf(id) < 0) return false
+    if (value !== "" && !Model.effectInfo(value)) return false
+    var next = {}
+    for (var k in deviceEffects) next[k] = deviceEffects[k]
+    if (value === "") delete next[id]
+    else next[id] = value
+    persist({ deviceEffects: next, lightsOn: true })
+    return true
+  }
+
+  // The effect pills and the e key go to whatever is being edited.
+  function chooseEffect(value) {
+    if (editTarget !== "") setDeviceEffect(editTarget, value)
+    else setLook(value)
+  }
+
+  function cycleEffect(steps) {
+    var list = effectChoices
+    if (list.length === 0) return
+    var at = 0
+    for (var i = 0; i < list.length; i++) if (list[i].id === shownEffect) at = i
+    chooseEffect(list[(at + steps + list.length) % list.length].id)
+  }
+
+  function setSpeed(value) {
+    var n = Math.round(Number(value))
+    if (!isFinite(n)) return
+    persist({ speed: Math.max(0, Math.min(100, n)) })
+  }
+
+  function nudgeSpeed(steps) {
+    previewChange({ speed: Math.max(0, Math.min(100, speed + steps * 10)) })
+    commitTimer.restart()
   }
 
   function setDeviceColor(id, value) {
@@ -470,6 +589,19 @@ Panel {
         return root.setDeviceColor(device, value) ? "ok" : "invalid device or color"
       }
       function resetColors(): void { root.clearDeviceColors() }
+      // Effects: solid, breathe, flash, doubleflash, chase, cycle, rainbow, random.
+      function effect(name: string): string { return root.setLook(name) ? "ok" : "unknown effect" }
+      function deviceEffect(device: string, name: string): string {
+        return root.setDeviceEffect(device, name === "reset" ? "" : name) ? "ok" : "invalid device or effect"
+      }
+      function resetEffects(): void { root.persist({ deviceEffects: ({}) }) }
+      function speed(percent: int): void { root.setSpeed(percent) }
+      // What each connected device can do.
+      function effects(): string {
+        var out = {}
+        for (var i = 0; i < root.groups.length; i++) out[root.groups[i].id] = root.groups[i].effects
+        return JSON.stringify(out)
+      }
       function scene(name: string): string { return root.applySceneNamed(name) ? "ok" : "no such scene" }
       function saveScene(name: string): string { return root.saveScene(name) }
       function deleteScene(name: string): string { return root.deleteScene(name) ? "ok" : "no such scene" }
@@ -483,6 +615,7 @@ Panel {
           on: root.lightsOn, connected: root.connected, theme: root.themeSync,
           color: root.paintColor, brightness: root.brightness, look: root.look,
           deviceColors: root.deviceColors,
+          deviceEffects: root.deviceEffects, speed: root.speed,
           scene: root.activeScene >= 0 ? root.scenes[root.activeScene].name : ""
         })
       }
@@ -540,7 +673,9 @@ Panel {
         var k = t.toLowerCase()
         if (k === "o") root.toggleLights()
         else if (k === "t") root.toggleTheme()
-        else if (k === "b") root.setLook(root.look === "breathe" ? "solid" : "breathe")
+        else if (k === "b" || k === "e") root.cycleEffect(t === "E" ? -1 : 1)
+        else if (k === ",") root.nudgeSpeed(-1)
+        else if (k === ".") root.nudgeSpeed(1)
         else if (k === "[") root.nudgeHue(-1)
         else if (k === "]") root.nudgeHue(1)
         else if (k === "-") root.nudgeBrightness(-1)
@@ -631,7 +766,7 @@ Panel {
             anchors.right: editDone.left
             anchors.rightMargin: Style.space(8)
             anchors.verticalCenter: parent.verticalCenter
-            text: ("Color for " + root.editLabel).toUpperCase()
+            text: ("Editing " + root.editLabel).toUpperCase()
             color: root.fg
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -663,8 +798,9 @@ Panel {
         }
 
         // Color: the theme accent first, a few fixed colors, then the two
-        // strips for anything else.
+        // strips for anything else. Faded while the effect ignores color.
         Row {
+          opacity: Model.effectWearsColor(root.shownEffect) ? 1 : 0.4
           width: parent.width
           spacing: Style.space(8)
 
@@ -721,6 +857,7 @@ Panel {
         }
 
         ColorStrip {
+          opacity: Model.effectWearsColor(root.shownEffect) ? 1 : 0.4
           width: parent.width
           bar: root.bar
           stops: Model.hueStops()
@@ -735,6 +872,7 @@ Panel {
         }
 
         ColorStrip {
+          opacity: Model.effectWearsColor(root.shownEffect) ? 1 : 0.4
           width: parent.width
           bar: root.bar
           stops: Model.saturationStops(root.hue)
@@ -797,28 +935,116 @@ Panel {
           }
         }
 
-        ButtonGroup {
-          visible: root.anyBreathe
+        // Effects run in each controller's firmware. Only those some lit
+        // device (or the edited one) can do are offered.
+        Flow {
+          visible: root.effectChoices.length > 1 || root.editTarget !== ""
           width: parent.width
-          height: visible ? implicitHeight : 0
-          options: [
-            { value: "solid", label: "Solid" },
-            { value: "breathe", label: "Breathe" }
-          ]
-          value: root.look
-          foreground: root.fg
-          accent: Color.accent
-          fontFamily: root.fontFamily
-          focusable: false
-          onChanged: function(value) { root.setLook(value) }
+          spacing: Style.space(6)
+
+          Repeater {
+            model: root.editTarget !== ""
+              ? [{ id: "", label: "Same as the rest" }].concat(root.effectChoices)
+              : root.effectChoices
+            delegate: Rectangle {
+              id: fxPill
+              required property var modelData
+              readonly property bool active: root.editTarget !== ""
+                ? (modelData.id === "" ? !root.editingOwnEffect : (root.editingOwnEffect && root.shownEffect === modelData.id))
+                : root.look === modelData.id
+              width: fxText.implicitWidth + Style.space(20)
+              height: Style.space(26)
+              radius: Style.cornerRadius
+              color: active
+                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22)
+                : (fxMouse.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent")
+              border.width: 1
+              border.color: active ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
+
+              Text {
+                id: fxText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: modelData.label
+                color: fxPill.active ? root.fg : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: fxPill.active
+              }
+
+              MouseArea {
+                id: fxMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.chooseEffect(modelData.id)
+              }
+            }
+          }
+        }
+
+        Item {
+          visible: root.anyMoving
+          width: parent.width
+          height: visible ? Math.max(speedIcon.implicitHeight, speedSlider.implicitHeight) : 0
+
+          Text {
+            id: speedIcon
+            textFormat: Text.PlainText
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: "\u{F04C5}"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.icon
+          }
+
+          PanelSlider {
+            id: speedSlider
+            bar: root.bar
+            anchors.left: speedIcon.right
+            anchors.leftMargin: Style.space(10)
+            anchors.right: speedText.left
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            minimum: 0
+            maximum: 100
+            step: 10
+            integer: true
+            value: root.speed
+            onMoved: function(v) { root.previewChange({ speed: Math.round(v) }) }
+            onReleased: function(v) {
+              root.previewChange({ speed: Math.round(v) })
+              root.commitPreview()
+            }
+          }
+
+          Text {
+            id: speedText
+            textFormat: Text.PlainText
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(40)
+            horizontalAlignment: Text.AlignRight
+            text: root.speed <= 20 ? "Slow" : (root.speed >= 80 ? "Fast" : root.speed + "%")
+            color: root.fg
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
         }
 
         Text {
           textFormat: Text.PlainText
-          visible: root.look === "breathe"
+          visible: text !== ""
           width: parent.width
           wrapMode: Text.WordWrap
-          text: "Breathing runs in the firmware of the devices that have it. The keyboard stays solid."
+          text: {
+            var bits = []
+            if (root.unsupportedNote !== "") bits.push(root.unsupportedNote)
+            if (!Model.effectWearsColor(root.shownEffect)) bits.push(Model.effectLabel(root.shownEffect) + " brings its own colors.")
+            return bits.join(" ")
+          }
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -1024,6 +1250,22 @@ Panel {
               Behavior on color { ColorAnimation { duration: 180 } }
               Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
+              // An effect that brings its own colors shows as a spectrum.
+              Rectangle {
+                readonly property string fx: root.effectOf(modelData.id)
+                visible: row.on && !Model.effectWearsColor(fx) && root.supports(modelData.id, fx)
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: width / 2
+                gradient: Gradient {
+                  orientation: Gradient.Horizontal
+                  GradientStop { position: 0.0; color: "#ff3b30" }
+                  GradientStop { position: 0.33; color: "#30d158" }
+                  GradientStop { position: 0.66; color: "#4a81f7" }
+                  GradientStop { position: 1.0; color: "#bf5af2" }
+                }
+              }
+
               Rectangle {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
@@ -1050,7 +1292,7 @@ Panel {
 
               PanelToolTip {
                 visible: swatchMouse.containsMouse
-                text: swatch.editing ? "Done" : "Color for " + Model.groupLabel(modelData.id)
+                text: swatch.editing ? "Done" : "Color and effect for " + Model.groupLabel(modelData.id)
                 fontFamily: root.fontFamily
               }
             }
@@ -1082,7 +1324,9 @@ Panel {
                   var bits = []
                   if (root.deviceColors[modelData.id] !== undefined) bits.push("Own color")
                   if (modelData.count > 1) bits.push(modelData.count + (modelData.id === "memory" ? " sticks" : " devices"))
-                  if (root.look === "breathe") bits.push(modelData.canBreathe ? "Breathing" : "Solid")
+                  var fx = root.effectOf(modelData.id)
+                  if (fx !== "solid") bits.push(root.supports(modelData.id, fx) ? Model.effectLabel(fx) : "Solid, no " + Model.effectLabel(fx).toLowerCase())
+                  if (root.deviceEffects[modelData.id] !== undefined) bits.push("Own effect")
                   return bits.length ? bits.join(" · ") : "On"
                 }
                 color: root.dim
@@ -1109,7 +1353,7 @@ Panel {
           textFormat: Text.PlainText
           width: parent.width
           wrapMode: Text.WordWrap
-          text: "O power · T theme · C device color · S save scene · 1–9 scenes · [ ] hue · ← → brightness"
+          text: "O power · T theme · E effect · , . speed · C device · S save scene · 1–9 scenes · [ ] hue · ← → brightness"
           color: root.dim
           opacity: 0.7
           font.family: root.fontFamily

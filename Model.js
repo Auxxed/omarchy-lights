@@ -33,6 +33,53 @@ var PRESETS = [
   { id: "violet", name: "Violet", hex: "#bf5af2" }
 ]
 
+// Firmware effects, in the order the panel shows them. "color" effects wear
+// the chosen color; the others bring their own.
+var EFFECTS = [
+  { id: "solid", label: "Solid", color: true },
+  { id: "breathe", label: "Breathe", color: true },
+  { id: "flash", label: "Flash", color: true },
+  { id: "doubleflash", label: "Double flash", color: true },
+  { id: "chase", label: "Chase", color: true },
+  { id: "cycle", label: "Cycle", color: false },
+  { id: "rainbow", label: "Rainbow", color: false },
+  { id: "random", label: "Random", color: false }
+]
+
+function effectInfo(id) {
+  for (var i = 0; i < EFFECTS.length; i++) if (EFFECTS[i].id === id) return EFFECTS[i]
+  return null
+}
+
+function cleanEffect(id) {
+  return effectInfo(id) ? id : "solid"
+}
+
+function effectLabel(id) {
+  var info = effectInfo(id)
+  return info ? info.label : "Solid"
+}
+
+function effectWearsColor(id) {
+  var info = effectInfo(id)
+  return info ? info.color : true
+}
+
+function cleanEffects(raw) {
+  var out = {}
+  if (!raw || typeof raw !== "object") return out
+  for (var i = 0; i < GROUP_IDS.length; i++) {
+    var id = GROUP_IDS[i]
+    if (effectInfo(raw[id])) out[id] = raw[id]
+  }
+  return out
+}
+
+function cleanSpeed(value) {
+  var n = Math.round(Number(value))
+  return isFinite(n) ? clamp(n, 0, 100) : 50
+}
+
 function groupLabel(id) {
   return GROUP_LABELS[id] || "Device"
 }
@@ -217,7 +264,8 @@ function sceneName(value) {
 }
 
 // A scene is everything the panel sets except power: the shared color (or
-// the theme), brightness, look, which devices are lit and their own colors.
+// the theme), brightness, effect and speed, which devices are lit, and their
+// own colors and effects.
 function cleanScene(raw) {
   if (!raw || typeof raw !== "object") return null
   var name = sceneName(raw.name)
@@ -228,9 +276,11 @@ function cleanScene(raw) {
     themeSync: raw.themeSync !== false,
     color: hexOf(raw.color),
     brightness: isFinite(n) ? clamp(n, 5, 100) : 100,
-    look: raw.look === "breathe" ? "breathe" : "solid",
+    look: cleanEffect(raw.look),
+    speed: cleanSpeed(raw.speed),
     groups: cleanGroups(raw.groups),
-    colors: cleanColors(raw.colors)
+    colors: cleanColors(raw.colors),
+    effects: cleanEffects(raw.effects)
   }
 }
 
@@ -257,6 +307,13 @@ function findScene(list, name) {
   return -1
 }
 
+// Whether any effect in a scene moves, so its speed means something.
+function animated(scene) {
+  if (scene.look !== "solid") return true
+  for (var k in scene.effects) if (scene.effects[k] !== "solid") return true
+  return false
+}
+
 function sameMap(a, b) {
   var k
   for (k in a) if (a[k] !== b[k]) return false
@@ -272,6 +329,8 @@ function sceneMatches(scene, state) {
   if (!scene.themeSync && scene.color !== state.color) return false
   return scene.brightness === state.brightness
     && scene.look === state.look
+    && (scene.speed === state.speed || !animated(scene))
     && sameMap(scene.groups, state.groups)
     && sameMap(scene.colors, state.colors)
+    && sameMap(scene.effects, state.effects)
 }
