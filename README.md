@@ -16,10 +16,11 @@ OpenRGB, so it always stays solid.
 - **Bar icon:** left click opens the panel, right click turns the lights off
   and on, the scroll wheel sets the brightness in 5% steps. The icon wears the
   color the hardware is showing.
-- **Panel:** the first chip (marked A) follows the theme accent. The other
+- **Panel:** the first chip (a palette mark) follows the theme accent. The other
   chips are fixed colors. The two strips pick any hue and how saturated it is.
-  The slider sets the brightness. Each device row shows the color the
-  controller reports, and clicking a row turns that device on or off.
+  The slider sets the brightness. Each device row shows the color it is set
+  to, and clicking a row turns that device on or off. The header names the
+  color (Green, Theme accent, Custom color) rather than printing its hex.
 - **Effects:** Solid, Breathe, Flash, Double flash, Chase, Cycle, Rainbow and
   Random. Only effects that some lit device can do are offered. A device
   without the chosen effect uses a close stand-in (the card and the board have
@@ -28,9 +29,10 @@ OpenRGB, so it always stays solid.
   one is picked. The speed slider appears while anything moves.
 - **Own colors and effects:** click a device's color dot. The chips, strips
   and effect buttons then set that device only, and the header says which
-  one. The `=` chip and "Same as the rest" put it back on the shared color
+  one. The link chip and the Shared effect put it back on the shared color
   and effect. Click the dot again, press Done or Esc to go
-  back. The small dot on each device is what the hardware reports.
+  back. A small second dot appears on a device only when the hardware
+  reports a different color from the one set (it hasn't taken it yet).
 - **Scenes:** a scene saves the color (or theme follow), brightness, effect
   and speed, which devices are lit, and their own colors and effects. Click one to apply it; the one
   the lights match is highlighted. `+` saves the current lights under a name,
@@ -41,7 +43,8 @@ OpenRGB, so it always stays solid.
   `[` and `]` hue, left and right brightness (also `-` and `=`), `j`/`k` or
   up/down to move between devices, Enter to switch the highlighted one, `c` to
   give the highlighted one its own color, `s` to save a scene, `1`–`9` to
-  apply one.
+  apply one. Each control's tooltip names its key; the row highlight only
+  appears once you move with the keys.
 
 Dragging a strip or the slider changes the hardware live. The setting is
 written to `shell.json` once you let go.

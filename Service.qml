@@ -80,11 +80,18 @@ Item {
     onTriggered: root.flush()
   }
 
+  // lights.py reconnects to OpenRGB by itself; this only restarts the
+  // process when it dies, waiting longer each time it dies again quickly
+  // (2 s doubling to 5 min) so a broken install doesn't respawn forever.
   Timer {
     id: restartTimer
+    property real startedAt: 0
     interval: 2000
     repeat: false
-    onTriggered: bridge.running = true
+    onTriggered: {
+      startedAt = Date.now()
+      bridge.running = true
+    }
   }
 
   Process {
@@ -113,11 +120,16 @@ Item {
       root.lastSent = ""
       if (root.stopping) return
       if (root.lastError === "") root.lastError = "OpenRGB bridge stopped"
+      var quick = Date.now() - restartTimer.startedAt < 60000
+      restartTimer.interval = quick ? Math.min(restartTimer.interval * 2, 300000) : 2000
       restartTimer.restart()
     }
   }
 
-  Component.onCompleted: bridge.running = true
+  Component.onCompleted: {
+    restartTimer.startedAt = Date.now()
+    bridge.running = true
+  }
   Component.onDestruction: {
     stopping = true
     restartTimer.stop()

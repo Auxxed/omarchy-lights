@@ -196,8 +196,8 @@ Panel {
   // "same as the rest" while a device is being edited.
   readonly property var presets: {
     var list = editTarget !== ""
-      ? [{ id: "shared", name: "Same as the rest", hex: paintColor !== "" ? paintColor : "#ffffff", theme: true, mark: "=" }]
-      : [{ id: "theme", name: "Theme accent", hex: deviceAccent !== "" ? deviceAccent : "#ffffff", theme: true, mark: "A" }]
+      ? [{ id: "shared", name: "Same as the rest", hex: paintColor !== "" ? paintColor : "#ffffff", theme: true, mark: "\u{F0339}" }]
+      : [{ id: "theme", name: "Theme accent", hex: deviceAccent !== "" ? deviceAccent : "#ffffff", theme: true, mark: "\u{F03D8}" }]
     for (var i = 0; i < Model.PRESETS.length; i++) list.push(Model.PRESETS[i])
     return list
   }
@@ -216,13 +216,37 @@ Panel {
     if (!lightsOn) return "Off"
     if (groups.length === 0) return "No devices"
     var bits = [activeScene >= 0 ? scenes[activeScene].name
-      : (themeSync && !(preview && preview.color) ? "Theme accent" : paintColor.toUpperCase())]
+      : (themeSync && !(preview && preview.color) ? "Theme accent" : colorName(paintColor))]
     if (look !== "solid") bits.push(Model.effectLabel(look))
     if (customCount > 0) bits.push(customCount + " custom")
     return bits.join(" · ")
   }
 
   property int selectedIndex: 0
+  // The row cursor only shows once the arrow keys are in use; a mouse user
+  // opening the panel shouldn't see the first device look selected.
+  property bool keyboardNav: false
+
+  // "Green", or "Custom color": a hex code in a header reads as a bug.
+  function colorName(hex) {
+    var h = Model.hexOf(hex)
+    for (var i = 0; i < Model.PRESETS.length; i++)
+      if (Model.hexOf(Model.PRESETS[i].hex) === h) return Model.PRESETS[i].name
+    return "Custom color"
+  }
+
+  // Whether the hardware's own report disagrees with what was set: a
+  // different hue or saturation, not just the dimming brightness applies.
+  function hardwareDiffers(id, reported) {
+    if (!reported || reported === "#000000") return false
+    if (!Model.effectWearsColor(effectOf(id))) return false
+    var want = Model.rgbToHsv(colorOf(id))
+    var got = Model.rgbToHsv(reported)
+    if (want.s < 15 && got.s < 15) return false
+    var dh = Math.abs(want.h - got.h)
+    if (dh > 180) dh = 360 - dh
+    return dh > 20 || Math.abs(want.s - got.s) > 35
+  }
 
   // Scenes: saved setups of everything but power. Seeded with two until the
   // first one is saved or deleted.
@@ -539,6 +563,14 @@ Panel {
   // Deferred: these handlers can run before paintColor's own binding has
   // caught up, so pushing straight away sent the previous theme's color.
   function pushSoon() { if (leader) Qt.callLater(pushLive) }
+
+  function viaShell(action) {
+    var sh = bar ? bar.shell : null
+    if (!sh || typeof sh[action] !== "function") return false
+    if (action === "hide") sh.hide(moduleName)
+    else sh[action](moduleName, "{}")
+    return true
+  }
   onDeviceAccentChanged: pushSoon()
   onSettingsChanged: pushSoon()
   onLeaderChanged: pushSoon()
@@ -548,6 +580,7 @@ Panel {
     if (!opened) {
       editTarget = ""
       naming = false
+      keyboardNav = false
     }
   }
   Component.onCompleted: {
@@ -571,11 +604,13 @@ Panel {
     sourceComponent: IpcHandler {
       target: "lights"
 
-      function open(): void { root.open() }
-      function close(): void { root.close() }
-      function show(): void { root.open() }
-      function hide(): void { root.close() }
-      function toggle(): void { root.toggle() }
+      // The leader answers IPC, but the panel belongs on the monitor you're
+      // looking at; the shell's own summon/hide/toggle pick that copy.
+      function open(): void { if (!root.viaShell("summon")) root.open() }
+      function close(): void { if (!root.viaShell("hide")) root.close() }
+      function show(): void { open() }
+      function hide(): void { close() }
+      function toggle(): void { if (!root.viaShell("toggle")) root.toggle() }
       function lights(): void { root.toggleLights() }
       function on(): void { root.setLights(true) }
       function off(): void { root.setLights(false) }
@@ -659,7 +694,10 @@ Panel {
       anchors.fill: parent
       blocked: sceneNameField.activeFocus
       onMoveRequested: function(dx, dy) {
-        if (dy !== 0) root.moveDevice(dy)
+        if (dy !== 0) {
+          root.keyboardNav = true
+          root.moveDevice(dy)
+        }
         else if (dx !== 0) root.nudgeBrightness(dx)
       }
       onActivateRequested: root.toggleSelected()
@@ -826,13 +864,13 @@ Panel {
               scale: chipMouse.containsMouse ? 1.1 : 1.0
               Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
-              // The automatic chip carries a mark: A for the theme, = for
-              // "same as the rest".
+              // The automatic chip carries a mark: a palette for the theme, a
+              // link for "same as the rest".
               Text {
                 visible: modelData.theme === true
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
-                text: modelData.mark || "A"
+                text: modelData.mark || "\u{F03D8}"
                 color: Model.rgbToHsv(modelData.hex).v > 60 && Model.rgbToHsv(modelData.hex).s < 60 ? "#000000" : "#ffffff"
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -937,14 +975,19 @@ Panel {
 
         // Effects run in each controller's firmware. Only those some lit
         // device (or the edited one) can do are offered.
-        Flow {
+        // Equal cells, three to a row: pills sized to their words wrapped
+        // into a ragged second line.
+        Grid {
+          id: fxGrid
           visible: root.effectChoices.length > 1 || root.editTarget !== ""
           width: parent.width
+          columns: 3
           spacing: Style.space(6)
+          readonly property real cell: (width - spacing * (columns - 1)) / columns
 
           Repeater {
             model: root.editTarget !== ""
-              ? [{ id: "", label: "Same as the rest" }].concat(root.effectChoices)
+              ? [{ id: "", label: "Shared" }].concat(root.effectChoices)
               : root.effectChoices
             delegate: Rectangle {
               id: fxPill
@@ -952,7 +995,7 @@ Panel {
               readonly property bool active: root.editTarget !== ""
                 ? (modelData.id === "" ? !root.editingOwnEffect : (root.editingOwnEffect && root.shownEffect === modelData.id))
                 : root.look === modelData.id
-              width: fxText.implicitWidth + Style.space(20)
+              width: fxGrid.cell
               height: Style.space(26)
               radius: Style.cornerRadius
               color: active
@@ -964,6 +1007,9 @@ Panel {
               Text {
                 id: fxText
                 anchors.centerIn: parent
+                width: parent.width - Style.space(12)
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: modelData.label
                 color: fxPill.active ? root.fg : root.dim
@@ -1217,7 +1263,7 @@ Panel {
             width: column.width
             implicitHeight: Style.space(48)
             radius: Style.cornerRadius
-            color: index === root.selectedIndex
+            color: root.keyboardNav && index === root.selectedIndex
               ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08)
               : (rowMouse.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05) : "transparent")
 
@@ -1233,7 +1279,8 @@ Panel {
             }
 
             // The color this device is set to. Click it to give the device
-            // its own color; the small dot is what the hardware reports.
+            // its own color. A small dot appears only when the hardware
+            // reports something else (it hasn't taken the color).
             Rectangle {
               id: swatch
               readonly property bool editing: root.editTarget === modelData.id
@@ -1272,7 +1319,7 @@ Panel {
                 width: Style.space(8)
                 height: width
                 radius: width / 2
-                visible: row.on && modelData.color !== "" && modelData.color !== "#000000"
+                visible: row.on && root.hardwareDiffers(modelData.id, modelData.color)
                 color: modelData.color
                 border.width: 1
                 border.color: Color.background
@@ -1292,7 +1339,7 @@ Panel {
 
               PanelToolTip {
                 visible: swatchMouse.containsMouse
-                text: swatch.editing ? "Done" : "Color and effect for " + Model.groupLabel(modelData.id)
+                text: swatch.editing ? "Done" : "Color and effect for " + Model.groupLabel(modelData.id) + " (C)"
                 fontFamily: root.fontFamily
               }
             }
@@ -1327,7 +1374,7 @@ Panel {
                   var fx = root.effectOf(modelData.id)
                   if (fx !== "solid") bits.push(root.supports(modelData.id, fx) ? Model.effectLabel(fx) : "Solid, no " + Model.effectLabel(fx).toLowerCase())
                   if (root.deviceEffects[modelData.id] !== undefined) bits.push("Own effect")
-                  return bits.length ? bits.join(" · ") : "On"
+                  return bits.length ? bits.join(" · ") : "Shared color"
                 }
                 color: root.dim
                 font.family: root.fontFamily
@@ -1349,16 +1396,6 @@ Panel {
           }
         }
 
-        Text {
-          textFormat: Text.PlainText
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: "O power · T theme · E effect · , . speed · C device · S save scene · 1–9 scenes · [ ] hue · ← → brightness"
-          color: root.dim
-          opacity: 0.7
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-        }
       }
     }
   }

@@ -880,6 +880,9 @@ def serve():
     bridge = Bridge()
     pending = b""
     next_connect = 0.0
+    # While OpenRGB is down, retry after 3 s, then a little longer each time
+    # up to 15 s; a fresh connection resets it.
+    retry = 3.0
     slept = suspend_clock()
     repaint_at = None
     while True:
@@ -888,11 +891,13 @@ def serve():
             try:
                 bridge.connect()
                 emit(bridge.repaint())
+                retry = 3.0
             except SystemExit:
                 raise
             except Exception as exc:
                 lost(bridge, exc)
-                next_connect = time.monotonic() + 3.0
+                next_connect = time.monotonic() + retry
+                retry = min(retry * 1.5, 15.0)
 
         asleep = suspend_clock()
         if asleep - slept > RESUME_JUMP:
