@@ -6,10 +6,20 @@ The color follows the Omarchy theme, or any color you pick, and whole setups
 can be saved as scenes.
 
 This is a personal replacement for OmaRGB on this PC. It talks to the OpenRGB
-server that is already running on `127.0.0.1:6742`. It does not install
-packages, start that server, or animate anything in software. Effects are the
-devices' own firmware modes. The Apex 7 only exposes a solid color to
+server on `127.0.0.1:6742` and never animates anything in software. Effects
+are the devices' own firmware modes. The Apex 7 only exposes a solid color to
 OpenRGB, so it always stays solid.
+
+![Panel](preview.png)
+
+When the server is not running the panel says so and offers **Start
+OpenRGB** (`omarchy-shell lights start` does the same). It starts your own
+`openrgb.service` user unit if there is one, else a detached server bound to
+`127.0.0.1` only: OpenRGB's SDK takes commands from anyone who can reach the
+port, so it is never opened wider. Without OpenRGB installed the button
+becomes **Install OpenRGB…**, which opens a terminal running
+`omarchy-pkg-add openrgb`; the password prompt, if any, is yours. Nothing
+starts on its own.
 
 ## Using it
 
@@ -64,6 +74,7 @@ something, and puts the last color back by itself when:
 ```bash
 omarchy-shell lights toggle          # open or close the panel
 omarchy-shell lights lights          # power on or off
+omarchy-shell lights start           # start the OpenRGB server if it is down
 omarchy-shell lights on
 omarchy-shell lights off
 omarchy-shell lights color ff8800    # a fixed color, stops following the theme
@@ -113,11 +124,12 @@ in `~/.config/omarchy/shell.json`.
 ## Tests
 
 ```bash
-python3 -I tests/test_lights.py   # the bridge, against a fake OpenRGB server
-node tests/test_model.js          # scenes and per-device colors
+python3 -I tests/test_lights.py     # the bridge, against a fake OpenRGB server
+python3 -I tests/test_hardening.py  # plain-text QML, argv-only processes
+node tests/test_model.js            # scenes and per-device colors
 ```
 
-Neither touches the real OpenRGB server.
+None of them touch the real OpenRGB server. CI runs all three.
 
 ## Removing
 

@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# The Lights panel's "Start OpenRGB" button. Starts the OpenRGB SDK server:
+# through the user's own systemd unit when there is one, else as a detached
+# process listening on localhost only (OpenRGB's server takes commands from
+# anyone who can reach its port, so it is never bound wider than that).
+# Exit 3 when OpenRGB is not installed.
+set -euo pipefail
+
+if /usr/bin/systemctl --user cat openrgb.service >/dev/null 2>&1; then
+  exec /usr/bin/systemctl --user start openrgb.service
+fi
+[[ -x /usr/bin/openrgb ]] || exit 3
+exec /usr/bin/setsid -f /usr/bin/openrgb --server --server-host 127.0.0.1 --server-port 6742 --noautoconnect \
+  </dev/null >/dev/null 2>&1

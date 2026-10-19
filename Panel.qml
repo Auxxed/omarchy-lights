@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Ui
@@ -429,6 +430,46 @@ Panel {
     persist(values)
   }
 
+  // Bringing OpenRGB up from the panel: the user's own unit if there is one,
+  // else a localhost-only server (bin/start-openrgb). Installing it opens a
+  // terminal, so any password prompt stays in the user's hands.
+  property bool openrgbMissing: false
+  property bool startPending: false
+  readonly property string startHelper: {
+    var url = String(Qt.resolvedUrl("bin/start-openrgb"))
+    return url.indexOf("file://") === 0 ? url.slice(7) : url
+  }
+  function startOpenRGB() {
+    if (startProc.running) return
+    startProc.command = ["/usr/bin/bash", root.startHelper]
+    startProc.running = true
+  }
+  function installOpenRGB() {
+    Quickshell.execDetached(["/usr/bin/omarchy-launch-floating-terminal-with-presentation", "/usr/bin/omarchy-pkg-add openrgb"])
+    openrgbMissing = false
+  }
+  onConnectedChanged: if (connected) {
+    openrgbMissing = false
+    startPending = false
+  }
+
+  Process {
+    id: startProc
+    onExited: function(exitCode) {
+      root.openrgbMissing = exitCode === 3
+      // The server takes a few seconds to list its devices; the bridge
+      // reconnects by itself, this only keeps the button honest meanwhile.
+      root.startPending = exitCode === 0
+      if (root.startPending) startSettle.restart()
+    }
+  }
+
+  Timer {
+    id: startSettle
+    interval: 15000
+    onTriggered: root.startPending = false
+  }
+
   function toggleLights() { persist({ lightsOn: !lightsOn }) }
   function setLights(on) { if (lightsOn !== on) persist({ lightsOn: on }) }
   function toggleTheme() { persist({ themeSync: !themeSync, lightsOn: true }) }
@@ -612,6 +653,12 @@ Panel {
       function hide(): void { close() }
       function toggle(): void { if (!root.viaShell("toggle")) root.toggle() }
       function lights(): void { root.toggleLights() }
+      // Starts the OpenRGB server when it is not running (see bin/start-openrgb).
+      function start(): string {
+        if (root.connected) return "already running"
+        root.startOpenRGB()
+        return "starting"
+      }
       function on(): void { root.setLights(true) }
       function off(): void { root.setLights(false) }
       function theme(): void { root.followTheme() }
@@ -1247,10 +1294,25 @@ Panel {
           visible: !root.connected
           width: parent.width
           wrapMode: Text.WordWrap
-          text: "Waiting for the OpenRGB server on 127.0.0.1:6742. The color goes back on by itself once it is up."
+          text: root.openrgbMissing
+            ? "OpenRGB is not installed. It is the one dependency: it knows how to talk to the keyboard, the board, the GPU and the RAM."
+            : "Waiting for the OpenRGB server on 127.0.0.1:6742. The color goes back on by itself once it is up."
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
+        }
+
+        Button {
+          visible: !root.connected
+          enabled: !startProc.running && !root.startPending
+          opacity: enabled ? 1 : 0.5
+          bordered: true
+          iconText: root.openrgbMissing ? "\u{F01DA}" : "\u{F040A}"
+          text: root.openrgbMissing ? "Install OpenRGB\u2026"
+            : (startProc.running || root.startPending ? "Starting\u2026" : "Start OpenRGB")
+          foreground: root.fg
+          fontFamily: root.fontFamily
+          onClicked: root.openrgbMissing ? root.installOpenRGB() : root.startOpenRGB()
         }
 
         Repeater {
