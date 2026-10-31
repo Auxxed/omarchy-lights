@@ -1,4 +1,4 @@
-// Tests for Model.js (scenes and per-device colors). Run: node tests/test_model.js
+// Tests for Model.js (scenes, per-device colors, flash). Run: node tests/test_model.js
 const fs = require("fs")
 const path = require("path")
 const assert = require("assert")
@@ -9,6 +9,16 @@ const Model = new Function(src + "\n" + exported)()
 
 let passed = 0
 function test(name, fn) { fn(); passed++ }
+
+// The body of a QML/JS function, braces matched.
+function functionBody(src, name) {
+  const at = src.indexOf("function " + name + "(")
+  assert.ok(at >= 0, name + " not found")
+  let i = src.indexOf("{", at) + 1
+  const start = i
+  for (let depth = 1; depth && i < src.length; i++) depth += src[i] === "{" ? 1 : src[i] === "}" ? -1 : 0
+  return src.slice(start, i - 1)
+}
 
 test("cleanColors keeps known groups with valid colors", () => {
   assert.deepStrictEqual(Model.cleanColors({ gpu: "#ABCDEF", toaster: "#ffffff", board: "red", keyboard: "0f0" }),
@@ -68,6 +78,33 @@ test("speed only matters to a scene that moves", () => {
   assert.ok(Model.sceneMatches(solid, Object.assign({}, base, { look: "solid", speed: 90 })))
   assert.ok(!Model.sceneMatches(moving, Object.assign({}, base, { look: "solid", speed: 90, effects: { memory: "rainbow" } })))
   assert.ok(Model.sceneMatches(moving, Object.assign({}, base, { look: "solid", speed: 10, effects: { memory: "rainbow" } })))
+})
+
+test("flash checks the color, then power, then the connection", () => {
+  assert.deepStrictEqual(Model.flashCommand("#FF6A1A", 3, true, true), { op: "flash", color: "#ff6a1a", times: 3 })
+  assert.deepStrictEqual(Model.flashCommand("orange", 3, true, true), { error: "invalid color" })
+  assert.deepStrictEqual(Model.flashCommand(undefined, 3, false, false), { error: "invalid color" })
+  assert.deepStrictEqual(Model.flashCommand("ff6a1a", 3, false, true), { error: "lights are off" })
+  assert.deepStrictEqual(Model.flashCommand("ff6a1a", 3, false, false), { error: "lights are off" })
+  assert.deepStrictEqual(Model.flashCommand("ff6a1a", 3, true, false), { error: "not connected" })
+})
+
+test("flash pulses 1 to 5 times", () => {
+  const times = n => Model.flashCommand("#ff6a1a", n, true, true).times
+  assert.deepStrictEqual([0, 1, 3, 5, 9, -2, 2.6, NaN].map(times), [1, 1, 3, 5, 5, 1, 3, 1])
+})
+
+test("the flash IPC saves nothing and never replaces the look the service resends", () => {
+  const read = name => fs.readFileSync(path.join(__dirname, "..", name), "utf8")
+  const panel = read("Panel.qml")
+  assert.ok(panel.includes("function flash(hex: string, times: int): string { return root.flashColor(hex, times) }"))
+  const body = functionBody(panel, "flashColor")
+  for (const write of ["persist(", "settings", "setting(", "preview", "updateEntryInline"])
+    assert.ok(!body.includes(write), "flashColor touches " + write)
+  assert.ok(body.includes("service.flash(command)"))
+  // The service resends `request` when the bridge restarts: it must stay the look.
+  const flash = functionBody(read("Service.qml"), "flash")
+  assert.ok(!/\b(request|lastSent)\s*=/.test(flash), "Service.flash replaces the look")
 })
 
 console.log("Ran " + passed + " tests\n\nOK")

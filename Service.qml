@@ -40,6 +40,17 @@ Item {
     if (bridge.running) bridge.write("{\"op\":\"refresh\"}\n")
   }
 
+  // A flash (Model.flashCommand) skips the throttle and is never lastSent:
+  // the bridge runs it over its last paint and puts that back. A paint still
+  // waiting goes first, so what comes back is the newest look.
+  function flash(command) {
+    if (!bridge.running) return false
+    flushTimer.stop()
+    flush()
+    bridge.write(JSON.stringify(command) + "\n")
+    return true
+  }
+
   function flush() {
     if (!request || !bridge.running) return
     var body = JSON.stringify(request)

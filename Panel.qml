@@ -553,6 +553,16 @@ Panel {
     return true
   }
 
+  // A few pulses in one color for another program (QuickPuff when the Peak
+  // is ready), then the lights exactly as they were. The bridge runs it over
+  // its last paint and never keeps it, so no setting changes and a restart
+  // mid-flash comes back on the real look.
+  function flashColor(hex, times) {
+    var command = Model.flashCommand(hex, times, lightsOn, connected)
+    if (command.error) return command.error
+    return service && service.flash(command) ? "ok" : "not connected"
+  }
+
   function setBrightness(value) {
     var n = Math.round(Number(value))
     if (!isFinite(n)) return
@@ -664,6 +674,9 @@ Panel {
       function theme(): void { root.followTheme() }
       function color(hex: string): string { return root.setColor(hex) ? "ok" : "invalid color" }
       function brightness(percent: int): void { root.setBrightness(percent) }
+      // Pulses every lit device in hex 1-5 times, then puts back what was
+      // showing, effects included. Saves nothing.
+      function flash(hex: string, times: int): string { return root.flashColor(hex, times) }
       // device is a group id (keyboard, board, gpu, memory, ...); an empty
       // color or "reset" puts it back on the shared color.
       function deviceColor(device: string, hex: string): string {

@@ -2,12 +2,16 @@
 """Unit tests for the lights bridge. They do not touch the OpenRGB server."""
 
 import importlib.util
+import os
 import pathlib
+import queue
 import select
 import socket
 import struct
 import threading
+import time
 import unittest
+from unittest import mock
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / "bridge" / "lights.py"
 SPEC = importlib.util.spec_from_file_location("auxxed_lights", PATH)
@@ -320,6 +324,124 @@ class Colors(unittest.TestCase):
         self.assertEqual(req["colors"], {"keyboard": "#ff0000"})
 
 
+def keyboard():
+    return device("keyboard", [mode("Direct", 1, 0)])
+
+
+class Flash(unittest.TestCase):
+    bridge_with = Paint.bridge_with
+
+    def look(self, b):
+        return {g["id"]: (g["color"], g["mode"]) for g in b.state()["groups"]}
+
+    def run_flash(self, b, color, times, now=0.0):
+        """Every frame of a flash on a fake clock, and how long it took."""
+        start = now
+        b.flash(color, times, now)
+        frames = [self.look(b)]
+        while b.flashing is not None:
+            now = b.flashing["due"]
+            b.step_flash(now)
+            frames.append(self.look(b))
+        return frames, now - start
+
+    def test_pulses_then_puts_the_look_back(self):
+        kb, card = keyboard(), gpu()
+        b = self.bridge_with(kb, card)
+        b.paint(dict(paint_request("#00ff00"), effects={"gpu": "cycle"}))
+        before = self.look(b)
+        frames, took = self.run_flash(b, "#ff6a1a", 3)
+        lit = {"keyboard": ("#ff6a1a", "Direct"), "gpu": ("#ff6a1a", "Direct")}
+        self.assertEqual(frames, [lit, before] * 3)
+        self.assertEqual(before["gpu"], ("", "Spectrum Cycle"))
+        self.assertAlmostEqual(took, 3 * lights.FLASH_ON + 2 * lights.FLASH_BACK)
+
+    def test_an_effect_comes_back_as_it_was(self):
+        stick = ram()
+        b = self.bridge_with(stick)
+        b.paint(dict(paint_request("#ffffff"), look="rainbow", speed=100))
+        rainbow = stick["sentMode"]
+        b.sock.sent.clear()
+        self.run_flash(b, "#ff0000", 1)
+        # Static with the color, then the same Rainbow at the same speed.
+        self.assertEqual(b.sock.sent, [lights.PKT_RGBCONTROLLER_UPDATEMODE,
+                                       lights.PKT_RGBCONTROLLER_UPDATELEDS,
+                                       lights.PKT_RGBCONTROLLER_UPDATEMODE])
+        self.assertEqual(stick["modeName"], "Rainbow")
+        self.assertEqual(stick["sentMode"], rainbow)
+
+    def test_a_second_flash_starts_over_and_ends_on_the_look(self):
+        kb = keyboard()
+        b = self.bridge_with(kb)
+        b.paint(paint_request("#00ff00"))
+        b.flash("#ff0000", 3, 0.0)
+        self.assertEqual(kb["color"], "#ff0000")
+        # Arrives while red is showing: red must not become what comes back.
+        frames, _ = self.run_flash(b, "#0000ff", 2, 0.1)
+        self.assertEqual([f["keyboard"][0] for f in frames], ["#0000ff", "#00ff00"] * 2)
+        self.assertIsNone(b.flashing)
+        self.assertEqual(b.last_paint["color"], "#00ff00")
+
+    def test_a_flash_is_never_the_look(self):
+        kb = keyboard()
+        b = self.bridge_with(kb)
+        b.paint(paint_request("#00ff00"))
+        remembered = b.last_paint
+        b.flash("#ff0000", 5, 0.0)
+        self.assertIs(b.last_paint, remembered)
+        # A reconnect or resume puts the look back, and that ends the flash.
+        b.repaint()
+        self.assertEqual((kb["color"], b.flashing), ("#00ff00", None))
+        # So does a change to the lights, which becomes the look.
+        b.flash("#ff0000", 5, 1.0)
+        b.paint(paint_request("#0000ff"))
+        self.assertIsNone(b.step_flash(99.0))
+        self.assertEqual((kb["color"], b.flashing), ("#0000ff", None))
+
+    def test_dark_devices_stay_dark_and_brightness_holds(self):
+        kb, card = keyboard(), gpu()
+        b = self.bridge_with(kb, card)
+        b.paint(paint_request("#00ff00", 50, {"gpu": False}))
+        frames, _ = self.run_flash(b, "#ff0000", 2)
+        self.assertEqual([f["keyboard"][0] for f in frames], ["#800000", "#008000"] * 2)
+        self.assertEqual({f["gpu"][0] for f in frames}, {"#000000"})
+        # Lights off: every group dark, and a flash lights none of them.
+        b.paint(paint_request("#00ff00", groups={"keyboard": False, "gpu": False}))
+        frames, _ = self.run_flash(b, "#ff0000", 2)
+        self.assertEqual({color for f in frames for color, _m in f.values()}, {"#000000"})
+
+    def test_quitting_mid_flash_puts_the_look_back(self):
+        kb = keyboard()
+        b = self.bridge_with(kb)
+        b.paint(paint_request("#00ff00"))
+        b.flash("#ff0000", 3, 0.0)
+        b.end_flash()
+        self.assertEqual((kb["color"], b.flashing), ("#00ff00", None))
+        b.sock.sent.clear()
+        b.end_flash()       # nothing running: nothing sent
+        self.assertEqual(b.sock.sent, [])
+
+    def test_needs_a_connection_and_a_look(self):
+        b = self.bridge_with(keyboard())
+        b.flash("#ff0000", 3, 0.0)    # nothing painted yet: nothing to come back to
+        self.assertIsNone(b.flashing)
+        self.assertEqual(b.sock.sent, [])
+        b.sock = None
+        with self.assertRaises(lights.CommandError):
+            b.flash("#ff0000", 3, 0.0)
+
+    def test_parse(self):
+        self.assertEqual(lights.parse_flash({"color": "#FF6A1A", "times": 3}), ("#ff6a1a", 3))
+        self.assertEqual(lights.parse_flash({"color": "ff6a1a", "times": 9})[1], 5)
+        self.assertEqual(lights.parse_flash({"color": "ff6a1a", "times": 0})[1], 1)
+        self.assertEqual(lights.parse_flash({"color": "ff6a1a", "times": float("inf")})[1], 5)
+        self.assertEqual(lights.parse_flash({"color": "ff6a1a"})[1], 1)
+        for bad in ({"color": "orange", "times": 3}, {"color": None}, {"color": "#ff6a1a", "times": True},
+                    {"color": "#ff6a1a", "times": "3"}, {"color": "#ff6a1a", "times": float("nan")}):
+            with self.assertRaises(lights.CommandError):
+                lights.parse_flash(bad)
+
+
 def controller_blob(type_index, name, leds):
     """A minimal protocol 4 controller data packet with one per-LED mode."""
     w = lights.Writer()
@@ -363,6 +485,7 @@ class FakeServer(threading.Thread):
         self.listener.listen(1)
         self.port = self.listener.getsockname()[1]
         self.received = []
+        self.leds = []       # the first color of every UPDATELEDS
         self.conn = None
         self.ready = threading.Event()
 
@@ -385,8 +508,11 @@ class FakeServer(threading.Thread):
                 _m, dev, pkt, size = struct.unpack_from("<4sIII", buf)
                 if len(buf) < 16 + size:
                     break
+                body = buf[16:16 + size]
                 buf = buf[16 + size:]
                 self.received.append(pkt)
+                if pkt == lights.PKT_RGBCONTROLLER_UPDATELEDS and len(body) >= 9:
+                    self.leds.append("#%02x%02x%02x" % tuple(body[6:9]))
                 if pkt == lights.PKT_REQUEST_PROTOCOL_VERSION:
                     self.reply(0, pkt, struct.pack("<I", 4))
                 elif pkt == lights.PKT_REQUEST_CONTROLLER_COUNT:
@@ -436,6 +562,58 @@ class LiveServer(unittest.TestCase):
         self.wait_readable()
         with self.assertRaises(ConnectionError):
             self.bridge.drain()
+
+
+class Serve(unittest.TestCase):
+    """The bridge's own loop, with stdin a pipe and the fake server's port."""
+
+    def test_a_flash_runs_on_its_own_clock_and_ends_on_the_look(self):
+        server = FakeServer([controller_blob(5, "Keyboard", 3)])
+        server.start()
+        events = queue.Queue()
+        read_end, write_end = os.pipe()
+        stdin = os.fdopen(read_end, "rb", buffering=0)
+
+        def send(cmd):
+            os.write(write_end, cmd.encode() + b"\n")
+
+        def next_state():
+            while True:
+                event = events.get(timeout=5)
+                if event.get("event") == "state":
+                    return event
+
+        try:
+            with mock.patch.object(lights, "PORT", server.port), \
+                    mock.patch.object(lights, "emit", events.put), \
+                    mock.patch.object(lights.sys, "stdin", stdin):
+                loop = threading.Thread(target=lights.serve, daemon=True)
+                loop.start()
+                try:
+                    self.assertTrue(next_state()["connected"])
+                    send('{"op":"paint","color":"#00ff00"}')
+                    next_state()
+                    started = time.monotonic()
+                    send('{"op":"flash","color":"#ff0000","times":2}')
+                    ended = next_state()
+                    took = time.monotonic() - started
+                finally:
+                    # End of input stops the loop. It has to stop before the
+                    # real port comes back, failed test or not, so it can
+                    # never reconnect to the OpenRGB on this machine.
+                    os.close(write_end)
+                    loop.join(10)
+                self.assertFalse(loop.is_alive())
+            server.join(5)      # every packet read once the bridge hangs up
+        finally:
+            stdin.close()
+            if server.conn is not None:
+                server.conn.close()
+            server.listener.close()
+
+        self.assertEqual(server.leds, ["#00ff00", "#ff0000", "#00ff00", "#ff0000", "#00ff00"])
+        self.assertEqual([(g["id"], g["color"]) for g in ended["groups"]], [("keyboard", "#00ff00")])
+        self.assertGreaterEqual(took, 2 * lights.FLASH_ON + lights.FLASH_BACK)
 
 
 if __name__ == "__main__":

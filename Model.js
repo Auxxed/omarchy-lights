@@ -334,3 +334,17 @@ function sceneMatches(scene, state) {
     && sameMap(scene.colors, state.colors)
     && sameMap(scene.effects, state.effects)
 }
+
+var MAX_FLASHES = 5
+
+// The bridge command for a flash from another program: a few pulses in one
+// color, then the lights as they were. It carries nothing to save. Returns
+// { error } instead when there is nothing to flash.
+function flashCommand(hex, times, lightsOn, connected) {
+  var color = hexOf(String(hex == null ? "" : hex))
+  if (color === "") return { error: "invalid color" }
+  if (lightsOn !== true) return { error: "lights are off" }
+  if (connected !== true) return { error: "not connected" }
+  var n = Math.round(Number(times))
+  return { op: "flash", color: color, times: isFinite(n) ? clamp(n, 1, MAX_FLASHES) : 1 }
+}

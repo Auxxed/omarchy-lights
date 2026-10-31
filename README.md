@@ -6,9 +6,10 @@ The color follows the Omarchy theme, or any color you pick, and whole setups
 can be saved as scenes.
 
 This is a personal replacement for OmaRGB on this PC. It talks to the OpenRGB
-server on `127.0.0.1:6742` and never animates anything in software. Effects
-are the devices' own firmware modes. The Apex 7 only exposes a solid color to
-OpenRGB, so it always stays solid.
+server on `127.0.0.1:6742` and never animates anything in software, apart
+from the few frames of a `flash` command. Effects are the devices' own
+firmware modes. The Apex 7 only exposes a solid color to OpenRGB, so it
+always stays solid.
 
 ![Panel](preview.png)
 
@@ -80,6 +81,7 @@ omarchy-shell lights off
 omarchy-shell lights color ff8800    # a fixed color, stops following the theme
 omarchy-shell lights theme           # follow the theme again
 omarchy-shell lights brightness 40
+omarchy-shell lights flash ff6a1a 3           # pulse 3 times (1-5), then back as it was
 omarchy-shell lights deviceColor gpu 00ff00   # gpu gets its own color
 omarchy-shell lights deviceColor gpu reset    # back to the shared color
 omarchy-shell lights resetColors              # every device back to shared
@@ -100,6 +102,15 @@ Effect names are `solid`, `breathe`, `flash`, `doubleflash`, `chase`,
 `cycle`, `rainbow` and `random`. Device names for `deviceColor` and
 `deviceEffect` are `keyboard`, `board`, `gpu`, `memory`,
 `cooler`, `strips`, `mouse` and `headset`.
+
+The `flash` command (not the Flash effect) is for other programs, such as
+QuickPuff when the Peak is ready. Every lit device shows the color for about
+0.4 s and what it was showing for 0.3 s, that many times, at the current
+brightness; then the lights are exactly as before, firmware effects and
+speed included. It saves nothing, so a shell restart mid-flash comes back
+on your own lights. It answers `ok`, `lights are off` (and does nothing),
+`not connected` or `invalid color`. A second flash starts the pulse over
+and still ends on your lights, and any change to the lights ends a flash.
 
 These work well as Hyprland bindings, for example
 `bind = SUPER ALT, L, exec, omarchy-shell lights lights`.
@@ -126,7 +137,7 @@ in `~/.config/omarchy/shell.json`.
 ```bash
 python3 -I tests/test_lights.py     # the bridge, against a fake OpenRGB server
 python3 -I tests/test_hardening.py  # plain-text QML, argv-only processes
-node tests/test_model.js            # scenes and per-device colors
+node tests/test_model.js            # scenes, per-device colors, flash
 ```
 
 None of them touch the real OpenRGB server. CI runs all three.

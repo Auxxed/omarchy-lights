@@ -4,9 +4,10 @@
 The shell has no TCP sockets, so this process is the socket. It accepts one
 JSON command per line on stdin and writes one JSON event per line on stdout.
 
-It does not animate. Devices that only expose Direct (the Apex 7) get one
-solid frame. Effects (breathe, cycle, rainbow, ...) are the controllers' own
-firmware modes; a device without the effect, or a close stand-in, stays solid.
+It does not animate, apart from a flash (below). Devices that only expose
+Direct (the Apex 7) get one solid frame. Effects (breathe, cycle, rainbow, ...)
+are the controllers' own firmware modes; a device without the effect, or a
+close stand-in, stays solid.
 Four RAM sticks that share a name stay four devices and one group.
 
 The last paint is kept and put back on its own when OpenRGB restarts, when
@@ -20,6 +21,7 @@ Commands:
      "colors":{"gpu":"#rrggbb",...},
      "effects":{"memory":"rainbow",...},
      "zones":{"Device Name":{"Zone":32}}}
+    {"op":"flash","color":"#rrggbb","times":1-5}
     {"op":"quit"}
 
 colors and effects give a group its own color or effect in place of the
@@ -30,6 +32,12 @@ that range backwards, which the mapping hides.
 paint turns a group off by painting it black through a color mode. The
 controller's own Off mode can drop the ARGB data line, and fans with a
 fallback controller then run their built-in rainbow.
+
+flash is for other programs: every group the last paint lit shows the color,
+solid at the same brightness, for FLASH_ON seconds, then the last paint again
+for FLASH_BACK, times over. The last paint stays the look: a flash is never
+what a reconnect or resume puts back, a second flash starts the pulse over
+and still ends on it, and any paint ends a flash.
 """
 
 import json
@@ -48,6 +56,11 @@ MAX_PACKET = 1024 * 1024
 MAX_DEVICES = 64
 MAX_LINE = 8192
 MAX_STDIN = 32768
+
+# A flash pulse: the color this long, then the look this long.
+FLASH_ON = 0.4
+FLASH_BACK = 0.3
+MAX_FLASHES = 5
 
 MAGIC = b"ORGB"
 HEADER = struct.Struct("<4sIII")
@@ -517,6 +530,14 @@ def scale(color, brightness):
     return "#%02x%02x%02x" % tuple(int(round(int(h[i:i + 2], 16) * f)) for i in (1, 3, 5))
 
 
+def flash_frame(request, color):
+    """A paint request in one solid color: the same groups lit at the same
+    brightness, with no own colors and no effects."""
+    frame = dict(request)
+    frame.update({"color": color, "look": "solid", "colors": {}, "effects": {}})
+    return frame
+
+
 def suspend_clock():
     """Seconds the machine has spent asleep since boot, as far as we can tell.
 
@@ -538,6 +559,8 @@ class Bridge:
         self.error = ""
         self.last_paint = None
         self.list_dirty = False
+        # {"color", "left": pulses to go, "lit": showing the color, "due"}
+        self.flashing = None
 
     def connect(self):
         self.close()
@@ -562,6 +585,7 @@ class Bridge:
         self.sock = None
         self.buf = b""
         self.devices = []
+        self.flashing = None
 
     def send(self, dev_idx, pkt_id, payload=b""):
         if self.sock is None:
@@ -711,6 +735,13 @@ class Bridge:
         if self.sock is None:
             raise CommandError(self.error or "not connected")
         self.last_paint = request
+        # Any paint ends a flash: a change to the lights wins.
+        self.flashing = None
+        return self.show(request)
+
+    def show(self, request):
+        """Put a request on the devices without remembering it. A flash
+        frame goes only through here, so it never becomes the look."""
         self.ensure_zones(request["zones"])
         own = request.get("colors") or {}
         own_effects = request.get("effects") or {}
@@ -736,6 +767,48 @@ class Bridge:
         if self.last_paint is not None and self.sock is not None:
             return self.paint(self.last_paint)
         return self.state()
+
+    def flash(self, color, times, now):
+        """Pulse the lit groups in one color, over the last paint. A flash
+        that is already running starts over in the new color; it still ends
+        on the last paint, never on the color it was showing."""
+        if self.sock is None:
+            raise CommandError(self.error or "not connected")
+        if self.last_paint is None:
+            return
+        self.flashing = {"color": color, "left": times, "lit": False, "due": now}
+        self.step_flash(now)
+
+    def step_flash(self, now):
+        """Show the next frame of a flash once it is due. Returns the state
+        when the flash has ended, else None."""
+        f = self.flashing
+        if f is None or now < f["due"]:
+            return None
+        if self.sock is None or self.last_paint is None:
+            self.flashing = None
+            return None
+        if not f["lit"]:
+            self.show(flash_frame(self.last_paint, f["color"]))
+            f["lit"] = True
+            f["due"] = now + FLASH_ON
+            return None
+        f["left"] -= 1
+        f["lit"] = False
+        f["due"] = now + FLASH_BACK
+        done = f["left"] <= 0
+        if done:
+            self.flashing = None
+        state = self.show(self.last_paint)
+        return state if done else None
+
+    def end_flash(self):
+        """Stop a flash early, putting the last paint back if the color is
+        showing (the shell quitting mid-flash)."""
+        f, self.flashing = self.flashing, None
+        if f is None or not f["lit"] or self.sock is None or self.last_paint is None:
+            return None
+        return self.show(self.last_paint)
 
 
 def parse_groups(value):
@@ -839,6 +912,14 @@ def parse_paint(cmd):
     }
 
 
+def parse_flash(cmd):
+    """The color and how many pulses, 1 to MAX_FLASHES."""
+    times = cmd.get("times", 1)
+    if isinstance(times, bool) or not isinstance(times, (int, float)) or times != times:
+        raise CommandError("invalid times")
+    return parse_hex(cmd.get("color")), int(round(max(1, min(MAX_FLASHES, times))))
+
+
 def handle(bridge, cmd):
     if not isinstance(cmd, dict):
         raise CommandError("invalid command")
@@ -860,6 +941,10 @@ def handle(bridge, cmd):
             bridge.connect()
         emit(bridge.paint(request))
         return
+    if op == "flash":
+        color, times = parse_flash(cmd)
+        bridge.flash(color, times, time.monotonic())
+        return
     raise CommandError("unknown command")
 
 
@@ -870,6 +955,16 @@ def lost(bridge, exc):
         bridge.error = "OpenRGB is not running"
     bridge.close()
     emit(bridge.state())
+
+
+def leave(bridge):
+    """Let go of the server. A flash cut short puts the look back first, so
+    a shell that quits mid-flash doesn't leave the room in its color."""
+    try:
+        bridge.end_flash()
+    except Exception:
+        pass
+    bridge.close()
 
 
 RESUME_JUMP = 5.0       # seconds of sleep that count as a suspend
@@ -915,12 +1010,23 @@ def serve():
                     lost(bridge, exc)
                     next_connect = time.monotonic() + 2.0
 
+        if bridge.flashing is not None:
+            try:
+                ended = bridge.step_flash(time.monotonic())
+                if ended is not None:
+                    emit(ended)
+            except Exception as exc:
+                lost(bridge, exc)
+                next_connect = time.monotonic() + 2.0
+
         watch = [sys.stdin]
         if bridge.sock is not None:
             watch.append(bridge.sock)
         timeout = 1.0 if bridge.sock is not None else max(0.2, next_connect - time.monotonic())
         if repaint_at is not None:
             timeout = max(0.05, min(timeout, repaint_at - time.monotonic()))
+        if bridge.flashing is not None:
+            timeout = max(0.0, min(timeout, bridge.flashing["due"] - time.monotonic()))
         readable, _, _ = select.select(watch, [], [], timeout)
 
         if bridge.sock is not None and bridge.sock in readable:
@@ -937,6 +1043,7 @@ def serve():
             continue
         chunk = os.read(sys.stdin.fileno(), 4096)
         if not chunk:
+            leave(bridge)
             return 0
         pending += chunk
         if len(pending) > MAX_STDIN:
@@ -967,7 +1074,7 @@ def serve():
             try:
                 handle(bridge, cmd)
             except SystemExit:
-                bridge.close()
+                leave(bridge)
                 return 0
             except Exception as exc:
                 emit({"event": "result", "ok": False, "error": clean_error(exc) or "command failed"})
