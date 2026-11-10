@@ -564,6 +564,48 @@ class LiveServer(unittest.TestCase):
             self.bridge.drain()
 
 
+class ServerDown(unittest.TestCase):
+    """What the panel is told, and what a refresh does, while OpenRGB is away."""
+
+    def test_the_reason_is_in_words_never_an_errno(self):
+        cases = [
+            (ConnectionRefusedError(111, "Connection refused"), "OpenRGB is not running"),
+            (BrokenPipeError(32, "Broken pipe"), "OpenRGB is not running"),
+            (ConnectionError("server closed the connection"), "OpenRGB is not running"),
+            (TimeoutError("timed out"), "OpenRGB did not answer"),
+            (lights.ProtocolError("bad magic 0x41424344 in packet 7"), "OpenRGB sent something this plugin cannot read"),
+            (OSError(113, "No route to host"), "No route to host"),
+        ]
+        for exc, want in cases:
+            reason = lights.down_reason(exc)
+            self.assertEqual(reason, want, repr(exc))
+            self.assertNotIn("Errno", reason)
+
+    def test_a_refresh_while_down_connects_and_puts_the_look_back(self):
+        server = FakeServer([controller_blob(5, "Keyboard", 3)])
+        server.start()
+        bridge = lights.Bridge()
+        bridge.last_paint = paint_request("#00ff00")
+        events = []
+        try:
+            with mock.patch.object(lights, "PORT", server.port), \
+                    mock.patch.object(lights, "emit", events.append):
+                self.assertIsNone(bridge.sock)
+                lights.handle(bridge, {"op": "refresh"})
+            self.assertIsNotNone(bridge.sock)
+            self.assertEqual(len(events), 1)
+            self.assertTrue(events[0]["connected"])
+            self.assertEqual([(g["id"], g["color"]) for g in events[0]["groups"]], [("keyboard", "#00ff00")])
+        finally:
+            bridge.close()
+            server.join(5)
+            if server.conn is not None:
+                server.conn.close()
+            server.listener.close()
+        # Not left on whatever OpenRGB started with until the next change.
+        self.assertEqual(server.leds, ["#00ff00"])
+
+
 class Serve(unittest.TestCase):
     """The bridge's own loop, with stdin a pipe and the fake server's port."""
 

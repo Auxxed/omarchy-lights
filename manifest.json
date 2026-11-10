@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "auxxed.lights",
   "name": "Lights",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "author": "Auxxed",
   "license": "MIT",
   "description": "One color for the keyboard, motherboard, graphics card and memory, or a color and effect of its own for each. Follows the theme or any color you pick, with brightness, firmware effects and saved scenes.",

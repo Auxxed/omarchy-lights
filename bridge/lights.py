@@ -928,10 +928,13 @@ def handle(bridge, cmd):
         raise SystemExit(0)
     if op == "refresh":
         if bridge.sock is None:
+            # The panel asks while it waits for OpenRGB to start: connect now
+            # instead of at the next retry, and put the look on.
             bridge.connect()
+            emit(bridge.repaint())
         else:
             bridge.refresh_all()
-        emit(bridge.state())
+            emit(bridge.state())
         return
     if op == "paint":
         request = parse_paint(cmd)
@@ -948,11 +951,31 @@ def handle(bridge, cmd):
     raise CommandError("unknown command")
 
 
+SERVER_TROUBLE = (ConnectionError, TimeoutError, ProtocolError, OSError)
+
+
+def down_reason(exc):
+    """A lost or unreachable server in words the panel can show. The panel
+    prints this as its status line, so never a bare errno or packet detail."""
+    if isinstance(exc, ProtocolError):
+        return "OpenRGB sent something this plugin cannot read"
+    if isinstance(exc, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return "OpenRGB is not running"
+    if isinstance(exc, TimeoutError):
+        return "OpenRGB did not answer"
+    text = clean_error(getattr(exc, "strerror", None) or exc)
+    low = text.lower()
+    if not text or "refused" in low or "closed the connection" in low or low == "not connected":
+        return "OpenRGB is not running"
+    return text
+
+
 def lost(bridge, exc):
-    bridge.error = clean_error(exc) or "OpenRGB is not running"
-    low = bridge.error.lower()
-    if "refused" in low or "errno 111" in low or "closed the connection" in low:
-        bridge.error = "OpenRGB is not running"
+    if isinstance(exc, ProtocolError):
+        # The detail is for the shell log, not the panel.
+        sys.stderr.write("protocol error: %s\n" % clean_error(exc))
+        sys.stderr.flush()
+    bridge.error = down_reason(exc)
     bridge.close()
     emit(bridge.state())
 
@@ -982,11 +1005,12 @@ def serve():
     repaint_at = None
     while True:
         now = time.monotonic()
-        if bridge.sock is None and now >= next_connect:
+        if bridge.sock is not None:
+            retry = 3.0
+        elif now >= next_connect:
             try:
                 bridge.connect()
                 emit(bridge.repaint())
-                retry = 3.0
             except SystemExit:
                 raise
             except Exception as exc:
@@ -1077,8 +1101,10 @@ def serve():
                 leave(bridge)
                 return 0
             except Exception as exc:
-                emit({"event": "result", "ok": False, "error": clean_error(exc) or "command failed"})
-                if bridge.sock is not None and isinstance(exc, (ConnectionError, TimeoutError, ProtocolError, OSError)):
+                trouble = isinstance(exc, SERVER_TROUBLE)
+                emit({"event": "result", "ok": False,
+                      "error": (down_reason(exc) if trouble else clean_error(exc)) or "command failed"})
+                if trouble and bridge.sock is not None:
                     lost(bridge, exc)
                     next_connect = time.monotonic() + 2.0
 
