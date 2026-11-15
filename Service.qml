@@ -88,7 +88,8 @@ Item {
     id: flushTimer
     interval: 80
     repeat: false
-    onTriggered: root.flush()
+    // A plugin reload can fire this after the service is torn down.
+    onTriggered: if (root) root.flush()
   }
 
   // lights.py reconnects to OpenRGB by itself; this only restarts the
@@ -112,7 +113,7 @@ Item {
 
     stdout: SplitParser {
       splitMarker: "\n"
-      onRead: function(data) { root.handleLine(data) }
+      onRead: function(data) { if (root) root.handleLine(data) }
     }
 
     stderr: SplitParser {
