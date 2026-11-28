@@ -101,6 +101,7 @@ Item {
     interval: 2000
     repeat: false
     onTriggered: {
+      if (!root || root.stopping) return
       startedAt = Date.now()
       bridge.running = true
     }
@@ -124,9 +125,10 @@ Item {
       }
     }
 
-    onRunningChanged: if (bridge.running) root.flush()
+    onRunningChanged: if (root && bridge.running) root.flush()
 
     onExited: function(exitCode, exitStatus) {
+      if (!root) return
       root.connected = false
       root.groups = []
       root.lastSent = ""
@@ -144,6 +146,7 @@ Item {
   }
   Component.onDestruction: {
     stopping = true
+    flushTimer.stop()
     restartTimer.stop()
     if (bridge.running) bridge.write("{\"op\":\"quit\"}\n")
   }

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -29,11 +30,11 @@ Panel {
 
   readonly property bool connected: service ? service.connected === true : false
   readonly property string lastError: service ? String(service.lastError || "") : ""
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color dim: Qt.darker(fg, 1.45)
 
-  readonly property string accentHex: Model.hexOf(Color.accent)
+  readonly property string accentHex: Model.hexOf(Commons.Color.accent)
   readonly property bool vivid: setting("vivid", false) === true
   readonly property string deviceAccent: {
     var hex = accentHex
@@ -456,6 +457,7 @@ Panel {
   Process {
     id: startProc
     onExited: function(exitCode) {
+      if (!root) return
       root.openrgbMissing = exitCode === 3
       // The server takes a few seconds to list its devices; the bridge
       // reconnects by itself, this only keeps the button honest meanwhile.
@@ -467,7 +469,7 @@ Panel {
   Timer {
     id: startSettle
     interval: 15000
-    onTriggered: root.startPending = false
+    onTriggered: if (root) root.startPending = false
   }
 
   function toggleLights() { persist({ lightsOn: !lightsOn }) }
@@ -608,12 +610,12 @@ Panel {
     id: commitTimer
     interval: 600
     repeat: false
-    onTriggered: root.commitPreview()
+    onTriggered: if (root) root.commitPreview()
   }
 
   // Deferred: these handlers can run before paintColor's own binding has
   // caught up, so pushing straight away sent the previous theme's color.
-  function pushSoon() { if (leader) Qt.callLater(pushLive) }
+  function pushSoon() { if (leader) Qt.callLater(function() { if (root && root.leader) root.pushLive() }) }
 
   function viaShell(action) {
     var sh = bar ? bar.shell : null
@@ -638,16 +640,20 @@ Panel {
     claim()
     if (leader) pushLive()
   }
-  Component.onDestruction: if (service && service.owner === root) service.owner = null
+  Component.onDestruction: {
+    startSettle.stop()
+    commitTimer.stop()
+    if (service && service.owner === root) service.owner = null
+  }
 
   Connections {
     target: root.service
     ignoreUnknownSignals: true
-    function onConnectedChanged() { if (root.connected) root.pushSoon() }
+    function onConnectedChanged() { if (root && root.connected) root.pushSoon() }
     // Deferred: on shell exit the old leader clears owner from its
     // onDestruction, and claiming synchronously would build the IpcHandler
     // mid-teardown and segfault quickshell. A queued call never runs then.
-    function onOwnerChanged() { Qt.callLater(root.claim) }
+    function onOwnerChanged() { Qt.callLater(function() { if (root) root.claim() }) }
   }
 
   Loader {
@@ -802,14 +808,14 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.display
             opacity: root.lightsOn && root.connected ? 0.35 + 0.65 * root.brightness / 100 : 0.45
-            Behavior on color { ColorAnimation { duration: 180 } }
+            Behavior on color { ColorAnimation { duration: Style.duration(180) } }
           }
 
           ToggleSwitch {
             id: powerSwitch
             checked: root.lightsOn
             foreground: root.fg
-            accent: Color.accent
+            accent: Commons.Color.accent
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             onToggled: root.toggleLights()
@@ -837,7 +843,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: root.heroStatus.toUpperCase()
-              color: root.connected && root.lastError === "" ? root.dim : Color.urgent
+              color: root.connected && root.lastError === "" ? root.dim : Commons.Color.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               font.bold: true
@@ -922,7 +928,7 @@ Panel {
               border.width: chosen ? Math.max(2, Style.space(2)) : Math.max(1, Style.space(1))
               border.color: chosen ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.35)
               scale: chipMouse.containsMouse ? 1.1 : 1.0
-              Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+              Behavior on scale { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
 
               // The automatic chip carries a mark: a palette for the theme, a
               // link for "same as the rest".
@@ -1059,10 +1065,10 @@ Panel {
               height: Style.space(26)
               radius: Style.cornerRadius
               color: active
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22)
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
                 : (fxMouse.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent")
               border.width: 1
-              border.color: active ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
+              border.color: active ? Commons.Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
 
               Text {
                 id: fxText
@@ -1180,10 +1186,10 @@ Panel {
               height: Style.space(28)
               radius: height / 2
               color: active
-                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.22)
+                ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.22)
                 : (pillMouse.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent")
               border.width: 1
-              border.color: active ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
+              border.color: active ? Commons.Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
 
               Row {
                 id: pillRow
@@ -1195,7 +1201,7 @@ Panel {
                   width: Style.space(8)
                   height: width
                   radius: width / 2
-                  color: modelData.themeSync ? Color.accent : (modelData.color !== "" ? modelData.color : "#ffffff")
+                  color: modelData.themeSync ? Commons.Color.accent : (modelData.color !== "" ? modelData.color : "#ffffff")
                 }
 
                 Text {
@@ -1369,8 +1375,8 @@ Panel {
               border.width: editing ? Math.max(2, Style.space(2)) : 1
               border.color: editing ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, swatchMouse.containsMouse ? 0.8 : 0.4)
               scale: swatchMouse.containsMouse ? 1.1 : 1.0
-              Behavior on color { ColorAnimation { duration: 180 } }
-              Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+              Behavior on color { ColorAnimation { duration: Style.duration(180) } }
+              Behavior on scale { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
 
               // An effect that brings its own colors shows as a spectrum.
               Rectangle {
@@ -1397,7 +1403,7 @@ Panel {
                 visible: row.on && root.hardwareDiffers(modelData.id, modelData.color)
                 color: modelData.color
                 border.width: 1
-                border.color: Color.background
+                border.color: Commons.Color.background
               }
 
               MouseArea {
@@ -1463,7 +1469,7 @@ Panel {
               checked: row.on
               interactive: false
               foreground: root.fg
-              accent: Color.accent
+              accent: Commons.Color.accent
               anchors.right: parent.right
               anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter

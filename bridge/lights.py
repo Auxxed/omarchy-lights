@@ -48,6 +48,8 @@ import struct
 import sys
 import time
 
+sys.dont_write_bytecode = True
+
 HOST = "127.0.0.1"
 PORT = 6742
 CLIENT_PROTOCOL = 4

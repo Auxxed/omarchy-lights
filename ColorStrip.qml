@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // A draggable color track: hue across the spectrum, or saturation from white
@@ -61,17 +62,17 @@ Item {
     height: root.knobSize
     radius: width / 2
     color: root.knobColor
-    borderSpec: Border.flat(root.bar ? root.bar.foreground : Color.foreground, Math.max(2, Style.space(2)))
+    borderSpec: Border.flat(root.bar ? root.bar.foreground : Commons.Color.foreground, Math.max(2, Style.space(2)))
     anchors.verticalCenter: track.verticalCenter
     x: track.x + track.width * root.progress - width / 2
     scale: root._hot ? 1.12 : 1.0
 
     Behavior on x {
       enabled: !root.dragging
-      NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
     }
     Behavior on scale {
-      NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic }
     }
   }
 
