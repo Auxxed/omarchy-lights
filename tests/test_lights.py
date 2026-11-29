@@ -140,9 +140,12 @@ class FakeSock:
 
     def __init__(self):
         self.sent = []
+        self.packets = []
 
     def sendall(self, data):
-        self.sent.append(struct.unpack_from("<4sIII", data)[2])
+        _magic, dev, pkt, size = struct.unpack_from("<4sIII", data)
+        self.sent.append(pkt)
+        self.packets.append((dev, pkt, data[16:16 + size]))
 
 
 def paint_request(color="#ff0000", brightness=100, groups=None):
@@ -233,11 +236,12 @@ class Effects(unittest.TestCase):
     def test_effects_of_each_device(self):
         self.assertEqual(lights.effects_of(ram()), ["solid", "breathe", "cycle", "rainbow"])
         self.assertEqual(lights.effects_of(gpu()), ["solid", "cycle", "rainbow"])
-        self.assertEqual(lights.effects_of(device("keyboard", [mode("Direct", 1, 0)])), ["solid"])
+        self.assertEqual(lights.effects_of(device("keyboard", [mode("Direct", 1, 0)])), lights.EFFECT_ORDER)
+        self.assertEqual(lights.effects_of(device("keyboard", [mode("Static", 2, 0)])), ["solid"])
 
     def test_close_stand_in_then_solid(self):
-        # No Rainbow on the card: Spectrum Cycle stands in. No effect at all
-        # on the keyboard: it stays on its solid mode.
+        # No Rainbow on the card: Spectrum Cycle stands in. On a Direct-only
+        # keyboard, software animation runs through Direct.
         self.assertEqual(lights.choose_mode(gpu(), "rainbow")["name"], "Spectrum Cycle")
         self.assertEqual(lights.choose_mode(device("keyboard", [mode("Direct", 1, 0)]), "rainbow")["name"], "Direct")
 
@@ -606,6 +610,173 @@ class ServerDown(unittest.TestCase):
         self.assertEqual(server.leds, ["#00ff00"])
 
 
+def decode_leds(payload):
+    """Extract [(r, g, b), ...] from an UPDATELEDS payload."""
+    _total, count = struct.unpack_from("<IH", payload, 0)
+    return [struct.unpack_from("<BBB", payload, 6 + 4 * i) for i in range(count)]
+
+
+def matrix_controller_blob(type_index, name, height, width, cells):
+    """A protocol 4 controller packet with a matrix zone."""
+    leds = sum(1 for c in cells if c != 0xFFFFFFFF)
+    w = lights.Writer()
+    w.i32(type_index)
+    for text in (name, "Vendor", "", "", "", ""):
+        w.string(text)
+    w.u16(1)
+    w.i32(0)
+    w.string("Direct")
+    for value in (0, lights.MODE_FLAG_HAS_PER_LED_COLOR, 0, 0, 0, 0, 0, 0, 0, 0, 0):
+        w.u32(value)
+    w.u32(1)
+    w.u16(0)
+    w.u16(1)
+    w.string("Keyboard")
+    w.i32(2)
+    w.u32(leds)
+    w.u32(leds)
+    w.u32(leds)
+    mat = lights.Writer()
+    mat.u32(height)
+    mat.u32(width)
+    for cell in cells:
+        mat.u32(cell)
+    mat_bytes = mat.bytes()
+    w.u16(len(mat_bytes))
+    w.parts.append(mat_bytes)
+    w.u16(0)
+    w.u16(leds)
+    for i in range(leds):
+        w.string("Key %d" % i)
+        w.u32(i)
+    w.u16(leds)
+    for _ in range(leds):
+        w.color("#123456")
+    body = w.bytes()
+    return struct.pack("<I", len(body) + 4) + body
+
+
+class SoftwareEffects(Paint):
+    def kb(self, leds=6, led_x=None):
+        dev = device("keyboard", [mode("Direct", 1, 0)], name="SteelSeries Apex 7")
+        dev["ledCount"] = leds
+        if led_x is not None:
+            dev["ledX"] = led_x
+        return dev
+
+    def test_matrix_layout_maps_columns_to_led_x(self):
+        # 2 rows x 3 cols: LEDs 0 & 3 in col 0, LED 1 in col 1, LEDs 2 & 4 in col 2.
+        cells = [0, 1, 2, 3, 0xFFFFFFFF, 4]
+        dev = lights.parse_controller(matrix_controller_blob(5, "Apex 7", 2, 3, cells), 4, 0)
+        self.assertEqual(dev["ledCount"], 5)
+        self.assertEqual(dev["ledX"], [0.0, 0.5, 1.0, 0.0, 1.0])
+
+    def test_every_dynamic_effect_animates_over_time(self):
+        for effect in lights.EFFECT_ORDER[1:]:
+            with self.subTest(effect=effect):
+                kb = self.kb(leds=8)
+                b = self.bridge_with(kb)
+                req = dict(paint_request("#ff4020", brightness=80), look=effect, speed=75)
+                b.paint(req, now=0.0)
+                self.assertIn(0, b.animated)
+                self.assertIsNotNone(b.anim_due)
+                seen = {b.sock.packets[-1][2]}
+                t = 0.0
+                for _ in range(40):
+                    t += lights.ANIM_INTERVAL
+                    b.step_animation(t)
+                    seen.add(b.sock.packets[-1][2])
+                self.assertGreater(len(seen), 1, f"{effect} never changed frames")
+
+    def test_rainbow_and_chase_align_by_matrix_column(self):
+        # Two rows sharing columns 0.0, 0.5, 1.0.
+        kb = self.kb(leds=6, led_x=[0.0, 0.5, 1.0, 0.0, 0.5, 1.0])
+        b = self.bridge_with(kb)
+        b.paint(dict(paint_request("#ff0000"), look="rainbow", speed=50), now=0.0)
+        leds = decode_leds(b.sock.packets[-1][2])
+        self.assertEqual(leds[0], leds[3])
+        self.assertEqual(leds[1], leds[4])
+        self.assertEqual(leds[2], leds[5])
+        self.assertNotEqual(leds[0], leds[1])
+
+        b.paint(dict(paint_request("#ff0000"), look="chase", speed=50), now=0.0)
+        leds = decode_leds(b.sock.packets[-1][2])
+        self.assertEqual(leds[0], leds[3])
+        self.assertEqual(leds[1], leds[4])
+        self.assertEqual(leds[2], leds[5])
+        self.assertGreater(leds[0][0], leds[1][0])
+
+    def test_solid_or_dark_stops_animation_and_stays_idle(self):
+        kb = self.kb(leds=4)
+        b = self.bridge_with(kb)
+        b.paint(dict(paint_request("#ff0000"), look="breathe"), now=0.0)
+        self.assertIn(0, b.animated)
+        b.paint(paint_request("#ff0000"), now=0.5)
+        self.assertEqual(b.animated, {})
+        self.assertIsNone(b.anim_due)
+        b.paint(dict(paint_request("#ff0000"), look="cycle"), now=1.0)
+        self.assertIn(0, b.animated)
+        b.paint(dict(paint_request("#ff0000", groups={"keyboard": False}), look="cycle"), now=1.5)
+        self.assertEqual(b.animated, {})
+        self.assertIsNone(b.anim_due)
+        self.assertEqual(decode_leds(b.sock.packets[-1][2]), [(0, 0, 0)] * 4)
+
+    def test_live_drag_preserves_phase_and_duplicate_flash_frames_are_skipped(self):
+        kb = self.kb(leds=4)
+        b = self.bridge_with(kb)
+        b.paint(dict(paint_request("#ff0000"), look="breathe", speed=50), now=0.0)
+        b.step_animation(0.2)
+        phase_before = b.animated[0]["phase"]
+        self.assertGreater(phase_before, 0.0)
+        # Dragging color/speed on the same effect continues from the current phase.
+        b.paint(dict(paint_request("#00ff00"), look="breathe", speed=80), now=0.25)
+        self.assertGreater(b.animated[0]["phase"], phase_before)
+
+        # Flash holds steady between edges, so intermediate ticks send nothing.
+        b.paint(dict(paint_request("#ff0000"), look="flash", speed=50), now=1.0)
+        b.sock.sent.clear()
+        self.assertFalse(b.step_animation(1.0 + lights.ANIM_INTERVAL))
+        self.assertEqual(b.sock.sent, [])
+
+    def test_firmware_effect_beats_software_even_when_direct_exists(self):
+        kb = device("keyboard", [
+            fx("Direct", 1, 0, PER_LED),
+            fx("Breathing", 1, 1, PER_LED | SPEED, (0, 10)),
+        ])
+        kb["ledCount"] = 4
+        b = self.bridge_with(kb)
+        b.paint(dict(paint_request("#ff0000"), look="breathe"), now=0.0)
+        self.assertEqual(b.animated, {})
+        self.assertEqual(kb["modeName"], "Breathing")
+        # An effect the firmware lacks still animates in software over Direct.
+        b.paint(dict(paint_request("#ff0000"), look="rainbow"), now=0.5)
+        self.assertIn(0, b.animated)
+        self.assertEqual(kb["modeName"], "Direct")
+
+    def test_flash_command_pauses_and_resumes_software_effect(self):
+        kb = self.kb(leds=4)
+        b = self.bridge_with(kb)
+        b.paint(dict(paint_request("#00ff00"), look="cycle"), now=0.0)
+        self.assertIn(0, b.animated)
+        b.flash("#ff6a1a", 1, 0.5)
+        # Solid flash pulse pauses software animation.
+        self.assertEqual(b.animated, {})
+        self.assertEqual(decode_leds(b.sock.packets[-1][2]), [(0xff, 0x6a, 0x1a)] * 4)
+        # Ending the flash restores the software cycle.
+        b.step_flash(0.5 + lights.FLASH_ON)
+        self.assertIsNone(b.flashing)
+        self.assertIn(0, b.animated)
+        self.assertEqual(b.animated[0]["look"], "cycle")
+
+    def test_color_free_software_effect_respects_brightness_and_reports_empty_color(self):
+        kb = self.kb(leds=4)
+        b = self.bridge_with(kb)
+        state = b.paint(dict(paint_request("#ffffff", brightness=50), look="cycle"), now=0.0)
+        self.assertEqual(state["groups"][0]["color"], "")
+        leds = decode_leds(b.sock.packets[-1][2])
+        self.assertEqual(max(max(rgb) for rgb in leds), 128)
+
+
 class Serve(unittest.TestCase):
     """The bridge's own loop, with stdin a pipe and the fake server's port."""
 
@@ -656,6 +827,46 @@ class Serve(unittest.TestCase):
         self.assertEqual(server.leds, ["#00ff00", "#ff0000", "#00ff00", "#ff0000", "#00ff00"])
         self.assertEqual([(g["id"], g["color"]) for g in ended["groups"]], [("keyboard", "#00ff00")])
         self.assertGreaterEqual(took, 2 * lights.FLASH_ON + lights.FLASH_BACK)
+
+    def test_software_effect_streams_frames_on_the_loop_clock(self):
+        server = FakeServer([controller_blob(5, "Keyboard", 3)])
+        server.start()
+        events = queue.Queue()
+        read_end, write_end = os.pipe()
+        stdin = os.fdopen(read_end, "rb", buffering=0)
+
+        def send(cmd):
+            os.write(write_end, cmd.encode() + b"\n")
+
+        def next_state():
+            while True:
+                event = events.get(timeout=5)
+                if event.get("event") == "state":
+                    return event
+
+        try:
+            with mock.patch.object(lights, "PORT", server.port), \
+                    mock.patch.object(lights, "emit", events.put), \
+                    mock.patch.object(lights.sys, "stdin", stdin):
+                loop = threading.Thread(target=lights.serve, daemon=True)
+                loop.start()
+                try:
+                    self.assertTrue(next_state()["connected"])
+                    send('{"op":"paint","color":"#ff0000","look":"breathe","speed":100}')
+                    next_state()
+                    time.sleep(0.25)
+                finally:
+                    os.close(write_end)
+                    loop.join(10)
+                self.assertFalse(loop.is_alive())
+            server.join(5)
+        finally:
+            stdin.close()
+            if server.conn is not None:
+                server.conn.close()
+            server.listener.close()
+
+        self.assertGreaterEqual(len(set(server.leds)), 3)
 
 
 if __name__ == "__main__":

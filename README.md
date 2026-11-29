@@ -6,10 +6,11 @@ The color follows the Omarchy theme, or any color you pick, and whole setups
 can be saved as scenes.
 
 This is a personal replacement for OmaRGB on this PC. It talks to the OpenRGB
-server on `127.0.0.1:6742` and never animates anything in software, apart
-from the few frames of a `flash` command. Effects are the devices' own
-firmware modes. The Apex 7 only exposes a solid color to OpenRGB, so it
-always stays solid.
+server on `127.0.0.1:6742`. Effects use each device's own firmware modes when
+available. USB peripherals that only expose a per-LED Direct mode to OpenRGB
+(such as the Apex 7) animate Breathe, Flash, Double flash, Chase, Cycle,
+Rainbow and Random in software over Direct frames, using the keyboard's LED
+matrix layout for spatial effects and idling completely when solid or off.
 
 ![Panel](preview.png)
 
@@ -119,13 +120,17 @@ These work well as Hyprland bindings, for example
 
 The motherboard and the memory use Static for a solid color. Direct on this
 board can disagree with Static about red and green. The graphics card and the
-keyboard use Direct, which is the solid mode they actually have. A mode is
+keyboard use Direct, which is the solid mode they actually have; when an effect
+is chosen and a USB peripheral has no firmware mode for it, the bridge streams
+Direct frames at up to 25 fps (skipping unchanged frames) and reads the zone's
+LED matrix so Rainbow and Chase sweep horizontally across the keys. A mode is
 only written when it would change, so dragging a strip does not make the RAM
 flicker or restart a running effect. Speed is mapped from each mode's slowest
 to its fastest; the RAM and the board count that range backwards. Effects
 that bring their own colors are dimmed through the mode's own brightness
-where the device has one (the board and the card's Spectrum Cycle); the RAM
-effects of that kind run at full brightness.
+where the device has one (the board and the card's Spectrum Cycle) or directly
+in the software frames on the keyboard; the RAM effects of that kind run at
+full brightness.
 
 While a lighting header still reports zero LEDs, the plugin sets D_LED1 to 29
 and D_LED2 to 32 on the Z590 AORUS PRO AX. A header that already has a length

@@ -4,10 +4,11 @@
 The shell has no TCP sockets, so this process is the socket. It accepts one
 JSON command per line on stdin and writes one JSON event per line on stdout.
 
-It does not animate, apart from a flash (below). Devices that only expose
-Direct (the Apex 7) get one solid frame. Effects (breathe, cycle, rainbow, ...)
-are the controllers' own firmware modes; a device without the effect, or a
-close stand-in, stays solid.
+Effects (breathe, cycle, rainbow, ...) use the controllers' own firmware modes
+when available. USB peripherals whose OpenRGB controller only exposes a per-LED
+Direct mode (such as the SteelSeries Apex 7) animate unsupported effects in
+software over Direct frames, using the device's LED matrix layout when present.
+Other devices without the effect, or a close stand-in, stay solid.
 Four RAM sticks that share a name stay four devices and one group.
 
 The last paint is kept and put back on its own when OpenRGB restarts, when
@@ -40,8 +41,11 @@ what a reconnect or resume puts back, a second flash starts the pulse over
 and still ends on it, and any paint ends a flash.
 """
 
+import colorsys
 import json
+import math
 import os
+import random
 import select
 import socket
 import struct
@@ -63,6 +67,23 @@ MAX_STDIN = 32768
 FLASH_ON = 0.4
 FLASH_BACK = 0.3
 MAX_FLASHES = 5
+
+# Software animation for USB peripherals that lack a firmware effect and expose
+# a per-LED Direct mode. Idle (0 fps) when solid or dark.
+ANIM_INTERVAL = 1.0 / 25.0
+ANIM_MAX_DT = 0.25
+SOFTWARE_ANIMATION_TYPES = {"keyboard", "mouse", "headset"}
+
+# Base cycles (or random key steps) per second at speed=50.
+EFFECT_RATES = {
+    "breathe": 0.25,
+    "flash": 0.85,
+    "doubleflash": 0.625,
+    "chase": 0.5,
+    "cycle": 0.1,
+    "rainbow": 0.25,
+    "random": 4.0,
+}
 
 MAGIC = b"ORGB"
 HEADER = struct.Struct("<4sIII")
@@ -197,7 +218,33 @@ def effect_mode(dev, effect):
     return None
 
 
+def direct_mode(dev):
+    """A per-LED Direct mode safe for software animation, or None.
+
+    Restricted to USB peripherals so SMBus/I2C controllers (motherboard, DRAM,
+    GPU) keep using their own firmware modes.
+    """
+    if dev.get("typeName") not in SOFTWARE_ANIMATION_TYPES:
+        return None
+    if not dev.get("ledCount"):
+        return None
+    for mode in dev.get("modes") or []:
+        name = str(mode.get("name") or "").strip().lower()
+        flags = int(mode.get("flags") or 0)
+        per_led = mode.get("colorMode") == MODE_COLORS_PER_LED or bool(flags & MODE_FLAG_HAS_PER_LED_COLOR)
+        if name == "direct" and per_led:
+            return mode
+    return None
+
+
+def needs_software_effect(dev, effect):
+    """True when an effect should run in software over the device's Direct mode."""
+    return effect != "solid" and effect in EFFECTS and effect_mode(dev, effect) is None and direct_mode(dev) is not None
+
+
 def effects_of(dev):
+    if direct_mode(dev) is not None:
+        return list(EFFECT_ORDER)
     out = ["solid"]
     for effect in EFFECT_ORDER[1:]:
         if effect_mode(dev, effect) is not None:
@@ -206,16 +253,21 @@ def effects_of(dev):
 
 
 def choose_mode(dev, look):
-    """Pick a firmware mode. Never a software frame loop.
+    """Pick the hardware mode for look.
 
     Motherboard and memory prefer Static. On several Gigabyte boards Direct
     ignores the red/green swap OpenRGB recorded for the zone, and Static
-    honors it. The keyboard and GPU have Direct as their solid color mode.
+    honors it. The keyboard and GPU have Direct as their solid color mode, and
+    Direct-capable USB peripherals also run software effects through it when
+    they lack a firmware mode.
     """
     if look != "solid":
         found = effect_mode(dev, look)
         if found is not None:
             return found
+        direct = direct_mode(dev)
+        if direct is not None:
+            return direct
     names = _by_name(dev)
     kind = dev.get("typeName")
     order = ("static", "direct", "custom") if kind in ("motherboard", "dram") else ("direct", "static", "custom")
@@ -229,7 +281,7 @@ def choose_mode(dev, look):
 
 
 def can_breathe(dev):
-    return effect_mode(dev, "breathe") is not None
+    return "breathe" in effects_of(dev)
 
 
 def fold_groups(devices):
@@ -360,6 +412,38 @@ class Writer:
         return b"".join(self.parts)
 
 
+def _linear_positions(count):
+    if count <= 0:
+        return []
+    denom = max(1, count - 1)
+    return [i / denom for i in range(count)]
+
+
+def _led_positions(zones, zone_matrices, num_leds):
+    """Normalized horizontal position [0.0, 1.0] for each LED, using a zone's
+    matrix layout when present and linear index order otherwise."""
+    if num_leds <= 0:
+        return []
+    pos = [None] * num_leds
+    offset = 0
+    for zone, matrix in zip(zones, zone_matrices):
+        count = int(zone.get("ledsCount") or 0)
+        if matrix is not None:
+            mh, mw, cells = matrix
+            denom = max(1, mw - 1)
+            for row in range(mh):
+                base = row * mw
+                for col in range(mw):
+                    cell = cells[base + col]
+                    if cell != 0xFFFFFFFF:
+                        idx = offset + cell
+                        if 0 <= idx < num_leds and pos[idx] is None:
+                            pos[idx] = col / denom
+        offset += count
+    denom = max(1, num_leds - 1)
+    return [i / denom if v is None else v for i, v in enumerate(pos)]
+
+
 def parse_controller(data, version, index):
     r = Reader(data)
     r.u32()
@@ -406,13 +490,23 @@ def parse_controller(data, version, index):
     if num_zones > 64:
         raise ProtocolError("too many zones")
     zones = []
+    zone_matrices = []
     for _i in range(num_zones):
         zone = {"name": r.string(), "type": r.i32(), "ledsMin": r.u32(), "ledsMax": r.u32(), "ledsCount": r.u32()}
         matrix_len = r.u16()
+        matrix = None
         if matrix_len:
             if matrix_len > 65535:
                 raise ProtocolError("matrix too large")
-            r.skip(matrix_len)
+            end = r.pos + matrix_len
+            if end > len(r.data):
+                raise ProtocolError("short packet")
+            if matrix_len >= 8:
+                mh = r.u32()
+                mw = r.u32()
+                if mh > 0 and mw > 0 and mh <= 128 and mw <= 256 and 8 + mh * mw * 4 <= matrix_len:
+                    matrix = (mh, mw, [r.u32() for _ in range(mh * mw)])
+            r.pos = end
         if version >= 4:
             num_segments = r.u16()
             if num_segments > 64:
@@ -425,6 +519,7 @@ def parse_controller(data, version, index):
         if version >= 5:
             r.u32()
         zones.append(zone)
+        zone_matrices.append(matrix)
     num_leds = r.u16()
     if num_leds > 2048:
         raise ProtocolError("too many leds")
@@ -451,6 +546,7 @@ def parse_controller(data, version, index):
         "modes": modes,
         "zones": zones,
         "ledCount": num_leds,
+        "ledX": _led_positions(zones, zone_matrices, num_leds),
         "color": color,
         "modeName": active["name"] if active else "",
     }
@@ -515,12 +611,114 @@ def mode_payload(mode, version, color):
 def leds_payload(color, count):
     if count < 1 or count > 2048:
         raise CommandError("led count out of range")
-    w = Writer()
-    w.u16(count)
-    for _ in range(count):
-        w.color(color)
-    body = w.bytes()
-    return struct.pack("<I", len(body) + 4) + body
+    r, g, b = hex_to_rgb(color)
+    return leds_solid_rgb_payload(r, g, b, count)
+
+
+def hex_to_rgb(color):
+    h = parse_hex(color)[1:]
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def leds_solid_rgb_payload(r, g, b, count):
+    if count < 1 or count > 2048:
+        raise CommandError("led count out of range")
+    return struct.pack("<IH", 6 + 4 * count, count) + struct.pack("<BBBB", r, g, b, 0) * count
+
+
+def leds_rgb_payload(rgbs):
+    count = len(rgbs)
+    if count < 1 or count > 2048:
+        raise CommandError("led count out of range")
+    buf = bytearray(6 + 4 * count)
+    struct.pack_into("<IH", buf, 0, 6 + 4 * count, count)
+    off = 6
+    for r, g, b in rgbs:
+        buf[off] = r
+        buf[off + 1] = g
+        buf[off + 2] = b
+        off += 4
+    return bytes(buf)
+
+
+def speed_scale(speed):
+    """0 -> 0.25x, 50 -> 1.0x, 100 -> 4.0x."""
+    s = max(0.0, min(100.0, float(speed)))
+    return 2.0 ** ((s - 50.0) / 25.0)
+
+
+def _hsv_to_rgb255(h, s, v):
+    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+    return int(round(r * 255)), int(round(g * 255)), int(round(b * 255))
+
+
+def render_software_frame(anim, dev):
+    """Build an UPDATELEDS payload for one frame of a software effect."""
+    count = int(dev.get("ledCount") or 0)
+    if count < 1:
+        raise CommandError("led count out of range")
+    look = anim["look"]
+    phase = anim["phase"]
+    if look == "breathe":
+        level = ((1.0 + math.cos(2.0 * math.pi * phase)) * 0.5) ** 1.5
+        r, g, b = anim["rgb"]
+        return leds_solid_rgb_payload(
+            int(round(r * level)), int(round(g * level)), int(round(b * level)), count
+        )
+    if look == "flash":
+        r, g, b = anim["rgb"] if (phase % 1.0) < 0.5 else (0, 0, 0)
+        return leds_solid_rgb_payload(r, g, b, count)
+    if look == "doubleflash":
+        p = phase % 1.0
+        r, g, b = anim["rgb"] if (p < 0.14 or 0.28 <= p < 0.42) else (0, 0, 0)
+        return leds_solid_rgb_payload(r, g, b, count)
+    if look == "chase":
+        r, g, b = anim["rgb"]
+        head = phase % 1.0
+        positions = dev.get("ledX")
+        if not positions or len(positions) != count:
+            positions = _linear_positions(count)
+        rgbs = []
+        for x in positions:
+            d = (head - x) % 1.0
+            if d < 0.08:
+                level = 1.0
+            elif d < 0.38:
+                t = (0.38 - d) / 0.30
+                level = t * t
+            else:
+                level = 0.0
+            rgbs.append((int(round(r * level)), int(round(g * level)), int(round(b * level))))
+        return leds_rgb_payload(rgbs)
+    val = max(0.0, min(100.0, float(anim["brightness"]))) / 100.0
+    if look == "cycle":
+        r, g, b = _hsv_to_rgb255(phase % 1.0, 1.0, val)
+        return leds_solid_rgb_payload(r, g, b, count)
+    if look == "rainbow":
+        positions = dev.get("ledX")
+        if not positions or len(positions) != count:
+            positions = _linear_positions(count)
+        rgbs = [_hsv_to_rgb255((x - phase) % 1.0, 1.0, val) for x in positions]
+        return leds_rgb_payload(rgbs)
+    if look == "random":
+        hues = anim.get("hues")
+        if not hues or len(hues) != count:
+            hues = [anim["rng"].random() for _ in range(count)]
+            anim["hues"] = hues
+        step = int(phase)
+        last_step = anim.get("last_step", 0)
+        if step > last_step:
+            ticks = min(step - last_step, 4)
+            picks = max(1, count // 6)
+            rng = anim["rng"]
+            for _ in range(ticks):
+                for _p in range(picks):
+                    hues[rng.randrange(count)] = rng.random()
+            anim["last_step"] = step
+        rgbs = [_hsv_to_rgb255(h, 1.0, val) for h in hues]
+        return leds_rgb_payload(rgbs)
+    r, g, b = anim["rgb"]
+    return leds_solid_rgb_payload(r, g, b, count)
 
 
 def scale(color, brightness):
@@ -563,6 +761,9 @@ class Bridge:
         self.list_dirty = False
         # {"color", "left": pulses to go, "lit": showing the color, "due"}
         self.flashing = None
+        # dev_index -> software animation state; idle when empty.
+        self.animated = {}
+        self.anim_due = None
 
     def connect(self):
         self.close()
@@ -588,6 +789,8 @@ class Bridge:
         self.buf = b""
         self.devices = []
         self.flashing = None
+        self.animated = {}
+        self.anim_due = None
 
     def send(self, dev_idx, pkt_id, payload=b""):
         if self.sock is None:
@@ -680,6 +883,19 @@ class Bridge:
     def refresh_all(self):
         count = self.device_count()
         self.devices = [self.fetch_device(i) for i in range(count)]
+        self._sync_animated_devices()
+
+    def _sync_animated_devices(self):
+        by_idx = {dev["index"]: dev for dev in self.devices}
+        for idx, anim in list(self.animated.items()):
+            dev = by_idx.get(idx)
+            if dev is None or direct_mode(dev) is None:
+                self.animated.pop(idx, None)
+                continue
+            wears = EFFECTS[anim["look"]]["color"]
+            dev["color"] = anim["color"] if wears else ""
+        if not self.animated:
+            self.anim_due = None
 
     def state(self):
         return {
@@ -710,63 +926,141 @@ class Bridge:
         if changed:
             self.refresh_all()
 
-    def paint_device(self, dev, color, look, speed=None, brightness=None):
-        mode = choose_mode(dev, "solid" if color == "#000000" else look)
+    def paint_device(self, dev, color, look, speed=None, brightness=None, now=None):
+        effective_look = "solid" if color == "#000000" else look
+        software = needs_software_effect(dev, effective_look)
+        mode = direct_mode(dev) if software else choose_mode(dev, effective_look)
         if mode is None:
             raise CommandError("no color mode")
-        wears = takes_color(mode)
-        tuned = tune(mode, color if wears else None, speed, brightness)
+        wears = EFFECTS[effective_look]["color"] if software else takes_color(mode)
+        tuned = tune(mode, color if (not software and wears) else (color if software else None),
+                     None if software else speed, None if software else brightness)
         per_led = tuned["colorMode"] == MODE_COLORS_PER_LED
         # Only write the mode when it would change something. Rewriting it on
         # every step of a slider makes the RAM flicker and restarts effects.
         # Until something is sent, the controller has the mode as reported.
-        payload = mode_payload(tuned, self.version, color if wears else None)
+        payload = mode_payload(tuned, self.version, color if (not software and wears) else None)
         sent = dev.get("sentMode")
         if sent is None and dev.get("activeMode") == mode["index"]:
             sent = mode_payload(mode, self.version, None)
-        if payload != sent:
+        mode_changed = payload != sent
+        if mode_changed:
             self.send(dev["index"], PKT_RGBCONTROLLER_UPDATEMODE, payload)
             dev["sentMode"] = payload
-        if per_led and dev["ledCount"]:
-            self.send(dev["index"], PKT_RGBCONTROLLER_UPDATELEDS, leds_payload(color, dev["ledCount"]))
+        if software:
+            now = time.monotonic() if now is None else now
+            idx = dev["index"]
+            anim = self.animated.get(idx)
+            eff_speed = 50 if speed is None else speed
+            eff_brightness = 100 if brightness is None else brightness
+            if anim is not None and anim["look"] == effective_look:
+                dt = max(0.0, min(ANIM_MAX_DT, now - anim["last_time"]))
+                anim["phase"] += dt * EFFECT_RATES.get(effective_look, 0.25) * speed_scale(anim["speed"])
+                anim["last_time"] = now
+                anim["color"] = color
+                anim["rgb"] = hex_to_rgb(color)
+                anim["brightness"] = eff_brightness
+                anim["speed"] = eff_speed
+            else:
+                anim = {
+                    "look": effective_look,
+                    "color": color,
+                    "rgb": hex_to_rgb(color),
+                    "brightness": eff_brightness,
+                    "speed": eff_speed,
+                    "phase": 0.0,
+                    "last_time": now,
+                    "rng": random.Random(),
+                    "last_step": 0,
+                    "last_payload": None,
+                }
+                self.animated[idx] = anim
+            frame = render_software_frame(anim, dev)
+            if mode_changed or frame != anim["last_payload"]:
+                self.send(idx, PKT_RGBCONTROLLER_UPDATELEDS, frame)
+                anim["last_payload"] = frame
+        else:
+            self.animated.pop(dev["index"], None)
+            if per_led and dev["ledCount"]:
+                self.send(dev["index"], PKT_RGBCONTROLLER_UPDATELEDS, leds_payload(color, dev["ledCount"]))
         dev["activeMode"] = mode["index"]
         dev["modeName"] = mode["name"]
         dev["color"] = color if wears else ""
 
-    def paint(self, request):
+    def paint(self, request, now=None):
         if self.sock is None:
             raise CommandError(self.error or "not connected")
         self.last_paint = request
         # Any paint ends a flash: a change to the lights wins.
         self.flashing = None
-        return self.show(request)
+        return self.show(request, now=now)
 
-    def show(self, request):
+    def show(self, request, now=None):
         """Put a request on the devices without remembering it. A flash
         frame goes only through here, so it never becomes the look."""
         self.ensure_zones(request["zones"])
         own = request.get("colors") or {}
         own_effects = request.get("effects") or {}
+        now = time.monotonic() if now is None else now
         errors = []
+        valid_indices = set()
         for dev in self.devices:
             gid = group_id(dev)
             if not gid:
                 continue
+            valid_indices.add(dev["index"])
             enabled = request["groups"].get(gid, True)
             color = scale(own.get(gid, request["color"]), request["brightness"])
             try:
                 self.paint_device(dev, color if enabled else "#000000",
                                   own_effects.get(gid, request["look"]),
-                                  request.get("speed", 50), request["brightness"])
+                                  request.get("speed", 50), request["brightness"], now=now)
             except CommandError as exc:
                 errors.append(clean_error(exc))
+        for idx in list(self.animated):
+            if idx not in valid_indices:
+                self.animated.pop(idx, None)
+        self.anim_due = (now + ANIM_INTERVAL) if self.animated else None
         self.error = errors[0] if errors else ""
         return self.state()
+
+    def step_animation(self, now):
+        """Advance any software-animated Direct devices by one frame if due."""
+        if not self.animated or self.sock is None:
+            self.anim_due = None
+            return False
+        if self.anim_due is not None and now < self.anim_due:
+            return False
+        by_idx = {dev["index"]: dev for dev in self.devices}
+        sent_any = False
+        for idx, anim in list(self.animated.items()):
+            dev = by_idx.get(idx)
+            if dev is None or not dev.get("ledCount"):
+                self.animated.pop(idx, None)
+                continue
+            dt = max(0.0, min(ANIM_MAX_DT, now - anim["last_time"]))
+            anim["last_time"] = now
+            anim["phase"] += dt * EFFECT_RATES.get(anim["look"], 0.25) * speed_scale(anim["speed"])
+            frame = render_software_frame(anim, dev)
+            if frame != anim["last_payload"]:
+                self.send(idx, PKT_RGBCONTROLLER_UPDATELEDS, frame)
+                anim["last_payload"] = frame
+                sent_any = True
+        if self.animated:
+            next_due = (self.anim_due + ANIM_INTERVAL) if self.anim_due is not None else (now + ANIM_INTERVAL)
+            if next_due <= now:
+                next_due = now + ANIM_INTERVAL
+            self.anim_due = next_due
+        else:
+            self.anim_due = None
+        return sent_any
 
     def repaint(self):
         """Put the last color back, after OpenRGB restarted, a device came
         back, or the machine woke up and the controllers forgot it."""
         if self.last_paint is not None and self.sock is not None:
+            for anim in self.animated.values():
+                anim["last_payload"] = None
             return self.paint(self.last_paint)
         return self.state()
 
@@ -791,7 +1085,7 @@ class Bridge:
             self.flashing = None
             return None
         if not f["lit"]:
-            self.show(flash_frame(self.last_paint, f["color"]))
+            self.show(flash_frame(self.last_paint, f["color"]), now=now)
             f["lit"] = True
             f["due"] = now + FLASH_ON
             return None
@@ -801,7 +1095,7 @@ class Bridge:
         done = f["left"] <= 0
         if done:
             self.flashing = None
-        state = self.show(self.last_paint)
+        state = self.show(self.last_paint, now=now)
         return state if done else None
 
     def end_flash(self):
@@ -1045,6 +1339,13 @@ def serve():
                 lost(bridge, exc)
                 next_connect = time.monotonic() + 2.0
 
+        if bridge.animated:
+            try:
+                bridge.step_animation(time.monotonic())
+            except Exception as exc:
+                lost(bridge, exc)
+                next_connect = time.monotonic() + 2.0
+
         watch = [sys.stdin]
         if bridge.sock is not None:
             watch.append(bridge.sock)
@@ -1053,6 +1354,8 @@ def serve():
             timeout = max(0.05, min(timeout, repaint_at - time.monotonic()))
         if bridge.flashing is not None:
             timeout = max(0.0, min(timeout, bridge.flashing["due"] - time.monotonic()))
+        if bridge.anim_due is not None:
+            timeout = max(0.0, min(timeout, bridge.anim_due - time.monotonic()))
         readable, _, _ = select.select(watch, [], [], timeout)
 
         if bridge.sock is not None and bridge.sock in readable:

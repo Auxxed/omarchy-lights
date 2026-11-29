@@ -33,7 +33,7 @@ var PRESETS = [
   { id: "violet", name: "Violet", hex: "#bf5af2" }
 ]
 
-// Firmware effects, in the order the panel shows them. "color" effects wear
+// Effects, in the order the panel shows them. "color" effects wear
 // the chosen color; the others bring their own.
 var EFFECTS = [
   { id: "solid", label: "Solid", color: true },

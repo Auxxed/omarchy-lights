@@ -1039,8 +1039,9 @@ Panel {
           }
         }
 
-        // Effects run in each controller's firmware. Only those some lit
-        // device (or the edited one) can do are offered.
+        // Effects run in each controller's firmware, or in software over
+        // Direct mode for USB peripherals without firmware modes. Only those
+        // some lit device (or the edited one) can do are offered.
         // Equal cells, three to a row: pills sized to their words wrapped
         // into a ragged second line.
         Grid {
