@@ -75,9 +75,15 @@ function cleanEffects(raw) {
   return out
 }
 
-function cleanSpeed(value) {
+function cleanInt(value, lo, hi, fallback) {
+  if (value === null || value === undefined || typeof value === "boolean") return fallback
+  if (typeof value === "string" && value.trim() === "") return fallback
   var n = Math.round(Number(value))
-  return isFinite(n) ? clamp(n, 0, 100) : 50
+  return isFinite(n) ? clamp(n, lo, hi) : fallback
+}
+
+function cleanSpeed(value) {
+  return cleanInt(value, 0, 100, 50)
 }
 
 function groupLabel(id) {
@@ -89,7 +95,7 @@ function clamp(v, lo, hi) {
 }
 
 function hex2(n) {
-  var s = clamp(Math.round(n), 0, 255).toString(16)
+  var s = clamp(isFinite(n) ? Math.round(n) : 0, 0, 255).toString(16)
   return s.length < 2 ? "0" + s : s
 }
 
@@ -103,7 +109,8 @@ function hexOf(color) {
     if (!/^[0-9a-fA-F]{6}$/.test(s)) return ""
     return "#" + s.toLowerCase()
   }
-  if (typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number") {
+  if (typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number"
+      && isFinite(color.r) && isFinite(color.g) && isFinite(color.b)) {
     var scale = (color.r <= 1 && color.g <= 1 && color.b <= 1) ? 255 : 1
     return "#" + hex2(color.r * scale) + hex2(color.g * scale) + hex2(color.b * scale)
   }
@@ -137,9 +144,9 @@ function rgbToHsv(hex) {
 }
 
 function hsvToHex(h, s, v) {
-  h = ((h % 360) + 360) % 360
-  s = clamp(s, 0, 100) / 100
-  v = clamp(v, 0, 100) / 100
+  h = isFinite(h) ? ((h % 360) + 360) % 360 : 0
+  s = clamp(isFinite(s) ? s : 0, 0, 100) / 100
+  v = clamp(isFinite(v) ? v : 0, 0, 100) / 100
   var c = v * s
   var x = c * (1 - Math.abs((h / 60) % 2 - 1))
   var m = v - c
@@ -184,16 +191,20 @@ function zonesPayload(settingZones) {
       if (!Object.prototype.hasOwnProperty.call(src, name)) continue
       var inner = src[name]
       if (!inner || typeof inner !== "object") continue
-      var copy = {}
-      var any = false
+      var key = String(name)
+      var copy = Object.prototype.hasOwnProperty.call(out, key) ? out[key] : {}
+      var any = Object.keys(copy).length > 0
       for (var zone in inner) {
         if (!Object.prototype.hasOwnProperty.call(inner, zone)) continue
-        var n = Math.round(Number(inner[zone]))
+        var raw = inner[zone]
+        if (raw === null || raw === undefined || typeof raw === "boolean") continue
+        if (typeof raw === "string" && raw.trim() === "") continue
+        var n = Math.round(Number(raw))
         if (!isFinite(n) || n < 1 || n > 512) continue
         copy[String(zone)] = n
         any = true
       }
-      if (any) out[String(name)] = copy
+      if (any) out[key] = copy
     }
   }
   take(DEFAULT_ZONES)
@@ -217,7 +228,7 @@ function saturationStops(hue) {
 // What the LEDs show for a color at a brightness, for swatches in the panel.
 function dimmed(hex, brightness) {
   var c = hexToRgb(hex)
-  var f = clamp(brightness, 0, 100) / 100
+  var f = clamp(isFinite(brightness) ? brightness : 0, 0, 100) / 100
   return "#" + hex2(c.r * f) + hex2(c.g * f) + hex2(c.b * f)
 }
 
@@ -270,12 +281,11 @@ function cleanScene(raw) {
   if (!raw || typeof raw !== "object") return null
   var name = sceneName(raw.name)
   if (name === "") return null
-  var n = Math.round(Number(raw.brightness))
   return {
     name: name,
     themeSync: raw.themeSync !== false,
     color: hexOf(raw.color),
-    brightness: isFinite(n) ? clamp(n, 5, 100) : 100,
+    brightness: cleanInt(raw.brightness, 5, 100, 100),
     look: cleanEffect(raw.look),
     speed: cleanSpeed(raw.speed),
     groups: cleanGroups(raw.groups),
@@ -288,7 +298,7 @@ function cleanScenes(raw) {
   if (raw === undefined || raw === null) raw = DEFAULT_SCENES
   var out = []
   if (!raw || typeof raw.length !== "number") return out
-  var seen = {}
+  var seen = Object.create(null)
   for (var i = 0; i < raw.length && out.length < MAX_SCENES; i++) {
     var scene = cleanScene(raw[i])
     if (!scene) continue
@@ -315,6 +325,8 @@ function animated(scene) {
 }
 
 function sameMap(a, b) {
+  a = a || {}
+  b = b || {}
   var k
   for (k in a) if (a[k] !== b[k]) return false
   for (k in b) if (a[k] !== b[k]) return false
@@ -345,6 +357,5 @@ function flashCommand(hex, times, lightsOn, connected) {
   if (color === "") return { error: "invalid color" }
   if (lightsOn !== true) return { error: "lights are off" }
   if (connected !== true) return { error: "not connected" }
-  var n = Math.round(Number(times))
-  return { op: "flash", color: color, times: isFinite(n) ? clamp(n, 1, MAX_FLASHES) : 1 }
+  return { op: "flash", color: color, times: cleanInt(times, 1, MAX_FLASHES, 1) }
 }

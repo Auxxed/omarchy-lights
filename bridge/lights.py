@@ -41,6 +41,7 @@ what a reconnect or resume puts back, a second flash starts the pulse over
 and still ends on it, and any paint ends a flash.
 """
 
+from collections import Counter
 import colorsys
 import json
 import math
@@ -87,6 +88,11 @@ EFFECT_RATES = {
 
 MAGIC = b"ORGB"
 HEADER = struct.Struct("<4sIII")
+_U16 = struct.Struct("<H")
+_U32 = struct.Struct("<I")
+_I32 = struct.Struct("<i")
+_RGB0 = struct.Struct("<BBBB")
+_HDR_LEDS = struct.Struct("<IH")
 
 PKT_REQUEST_CONTROLLER_COUNT = 0
 PKT_REQUEST_CONTROLLER_DATA = 1
@@ -301,9 +307,10 @@ def fold_groups(devices):
         mode = dev.get("modeName") or ""
         if mode:
             bucket["modes"].append(mode)
-        if can_breathe(dev):
+        effs = effects_of(dev)
+        if "breathe" in effs:
             bucket["canBreathe"] = True
-        bucket["effects"].update(effects_of(dev))
+        bucket["effects"].update(effs)
     ordered = []
     for gid in GROUP_ORDER:
         bucket = buckets.get(gid)
@@ -313,10 +320,11 @@ def fold_groups(devices):
         modes = bucket["modes"]
         color = ""
         if colors:
-            color = max(set(colors), key=colors.count)
-            if color == "#000000" and any(c != "#000000" for c in colors):
-                lit = [c for c in colors if c != "#000000"]
-                color = max(set(lit), key=lit.count)
+            counts = Counter(colors)
+            color = counts.most_common(1)[0][0]
+            if color == "#000000" and len(counts) > 1:
+                del counts["#000000"]
+                color = counts.most_common(1)[0][0]
         mode = modes[0] if modes and len(set(modes)) == 1 else ""
         ordered.append({
             "id": gid,
@@ -344,22 +352,22 @@ class Reader:
         self.data = data
         self.pos = 0
 
-    def _take(self, fmt):
-        size = struct.calcsize(fmt)
-        if self.pos + size > len(self.data):
+    def _take(self, s):
+        end = self.pos + s.size
+        if end > len(self.data):
             raise ProtocolError("short packet")
-        value = struct.unpack_from(fmt, self.data, self.pos)[0]
-        self.pos += size
+        value = s.unpack_from(self.data, self.pos)[0]
+        self.pos = end
         return value
 
     def u16(self):
-        return self._take("<H")
+        return self._take(_U16)
 
     def u32(self):
-        return self._take("<I")
+        return self._take(_U32)
 
     def i32(self):
-        return self._take("<i")
+        return self._take(_I32)
 
     def skip(self, n):
         if n < 0 or self.pos + n > len(self.data):
@@ -367,20 +375,40 @@ class Reader:
         self.pos += n
 
     def string(self):
-        n = self.u16()
+        n = self._take(_U16)
         if n > 4096:
             raise ProtocolError("string too long")
-        if self.pos + n > len(self.data):
+        end = self.pos + n
+        if end > len(self.data):
             raise ProtocolError("short packet")
-        raw = self.data[self.pos:self.pos + n]
-        self.pos += n
+        raw = self.data[self.pos:end]
+        self.pos = end
         return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
 
-    def color(self):
-        if self.pos + 4 > len(self.data):
+    def skip_string(self):
+        n = self._take(_U16)
+        if n > 4096:
+            raise ProtocolError("string too long")
+        end = self.pos + n
+        if end > len(self.data):
             raise ProtocolError("short packet")
-        r, g, b, _pad = struct.unpack_from("<BBBB", self.data, self.pos)
-        self.pos += 4
+        self.pos = end
+
+    def u32_array(self, count):
+        size = count * 4
+        end = self.pos + size
+        if end > len(self.data):
+            raise ProtocolError("short packet")
+        vals = struct.unpack_from(f"<{count}I", self.data, self.pos)
+        self.pos = end
+        return vals
+
+    def color(self):
+        end = self.pos + 4
+        if end > len(self.data):
+            raise ProtocolError("short packet")
+        r, g, b, _pad = _RGB0.unpack_from(self.data, self.pos)
+        self.pos = end
         return "#%02x%02x%02x" % (r, g, b)
 
 
@@ -389,13 +417,13 @@ class Writer:
         self.parts = []
 
     def u16(self, v):
-        self.parts.append(struct.pack("<H", v & 0xFFFF))
+        self.parts.append(_U16.pack(v & 0xFFFF))
 
     def u32(self, v):
-        self.parts.append(struct.pack("<I", v & 0xFFFFFFFF))
+        self.parts.append(_U32.pack(v & 0xFFFFFFFF))
 
     def i32(self, v):
-        self.parts.append(struct.pack("<i", int(v)))
+        self.parts.append(_I32.pack(int(v)))
 
     def string(self, s):
         raw = str(s).encode("utf-8") + b"\0"
@@ -406,7 +434,7 @@ class Writer:
 
     def color(self, hexstr):
         h = parse_hex(hexstr)[1:]
-        self.parts.append(struct.pack("<BBBB", int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 0))
+        self.parts.append(_RGB0.pack(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 0))
 
     def bytes(self):
         return b"".join(self.parts)
@@ -431,14 +459,16 @@ def _led_positions(zones, zone_matrices, num_leds):
         if matrix is not None:
             mh, mw, cells = matrix
             denom = max(1, mw - 1)
-            for row in range(mh):
-                base = row * mw
-                for col in range(mw):
-                    cell = cells[base + col]
+            col_x = [col / denom for col in range(mw)]
+            idx_cell = 0
+            for _row in range(mh):
+                for x in col_x:
+                    cell = cells[idx_cell]
+                    idx_cell += 1
                     if cell != 0xFFFFFFFF:
                         idx = offset + cell
                         if 0 <= idx < num_leds and pos[idx] is None:
-                            pos[idx] = col / denom
+                            pos[idx] = x
         offset += count
     denom = max(1, num_leds - 1)
     return [i / denom if v is None else v for i, v in enumerate(pos)]
@@ -450,10 +480,10 @@ def parse_controller(data, version, index):
     dev_type = r.i32()
     name = r.string()
     vendor = r.string() if version >= 1 else ""
-    r.string()  # description
-    r.string()  # version
-    r.string()  # serial
-    r.string()  # location
+    r.skip_string()  # description
+    r.skip_string()  # version
+    r.skip_string()  # serial
+    r.skip_string()  # location
     num_modes = r.u16()
     if num_modes > 64:
         raise ProtocolError("too many modes")
@@ -505,38 +535,50 @@ def parse_controller(data, version, index):
                 mh = r.u32()
                 mw = r.u32()
                 if mh > 0 and mw > 0 and mh <= 128 and mw <= 256 and 8 + mh * mw * 4 <= matrix_len:
-                    matrix = (mh, mw, [r.u32() for _ in range(mh * mw)])
+                    matrix = (mh, mw, r.u32_array(mh * mw))
             r.pos = end
         if version >= 4:
             num_segments = r.u16()
             if num_segments > 64:
                 raise ProtocolError("too many segments")
             for _s in range(num_segments):
-                r.string()
-                r.i32()
-                r.u32()
-                r.u32()
+                r.skip_string()
+                r.skip(12)
         if version >= 5:
-            r.u32()
+            r.skip(4)
         zones.append(zone)
         zone_matrices.append(matrix)
     num_leds = r.u16()
     if num_leds > 2048:
         raise ProtocolError("too many leds")
+    pos = r.pos
+    data_len = len(data)
+    u16_unpack = _U16.unpack_from
     for _n in range(num_leds):
-        r.string()
-        r.u32()
+        if pos + 2 > data_len:
+            raise ProtocolError("short packet")
+        slen = u16_unpack(data, pos)[0]
+        if slen > 4096:
+            raise ProtocolError("string too long")
+        pos += 2 + slen + 4
+        if pos > data_len:
+            raise ProtocolError("short packet")
+    r.pos = pos
     num_colors = r.u16()
     if num_colors > 4096:
         raise ProtocolError("too many colors")
-    colors = [r.color() for _ in range(num_colors)]
     type_name = DEVICE_TYPES[dev_type] if 0 <= dev_type < len(DEVICE_TYPES) else "unknown"
     active = modes[active_mode] if 0 <= active_mode < len(modes) else None
     color = ""
-    if active and active["colorMode"] == MODE_COLORS_PER_LED and colors:
-        color = max(set(colors), key=colors.count)
-    elif active and active["colors"]:
-        color = active["colors"][0]
+    if active and active["colorMode"] == MODE_COLORS_PER_LED and num_colors:
+        raw_colors = r.u32_array(num_colors)
+        counts = Counter(raw_colors) if max(raw_colors) <= 0xFFFFFF else Counter(c & 0xFFFFFF for c in raw_colors)
+        top = counts.most_common(1)[0][0]
+        color = "#%02x%02x%02x" % (top & 0xFF, (top >> 8) & 0xFF, (top >> 16) & 0xFF)
+    else:
+        r.skip(num_colors * 4)
+        if active and active["colors"]:
+            color = active["colors"][0]
     return {
         "index": index,
         "name": name,
@@ -623,7 +665,7 @@ def hex_to_rgb(color):
 def leds_solid_rgb_payload(r, g, b, count):
     if count < 1 or count > 2048:
         raise CommandError("led count out of range")
-    return struct.pack("<IH", 6 + 4 * count, count) + struct.pack("<BBBB", r, g, b, 0) * count
+    return _HDR_LEDS.pack(6 + 4 * count, count) + _RGB0.pack(r, g, b, 0) * count
 
 
 def leds_rgb_payload(rgbs):
@@ -631,7 +673,7 @@ def leds_rgb_payload(rgbs):
     if count < 1 or count > 2048:
         raise CommandError("led count out of range")
     buf = bytearray(6 + 4 * count)
-    struct.pack_into("<IH", buf, 0, 6 + 4 * count, count)
+    _HDR_LEDS.pack_into(buf, 0, 6 + 4 * count, count)
     off = 6
     for r, g, b in rgbs:
         buf[off] = r
@@ -652,10 +694,41 @@ def _hsv_to_rgb255(h, s, v):
     return int(round(r * 255)), int(round(g * 255)), int(round(b * 255))
 
 
+def _write_hsv1_rgb(buf, off, h, val, vi):
+    h6 = (h % 1.0) * 6.0
+    i = int(h6)
+    f = h6 - i
+    i %= 6
+    if i == 0:
+        buf[off] = vi
+        buf[off + 1] = int(round((val * f) * 255.0))
+        buf[off + 2] = 0
+    elif i == 1:
+        buf[off] = int(round((val * (1.0 - f)) * 255.0))
+        buf[off + 1] = vi
+        buf[off + 2] = 0
+    elif i == 2:
+        buf[off] = 0
+        buf[off + 1] = vi
+        buf[off + 2] = int(round((val * f) * 255.0))
+    elif i == 3:
+        buf[off] = 0
+        buf[off + 1] = int(round((val * (1.0 - f)) * 255.0))
+        buf[off + 2] = vi
+    elif i == 4:
+        buf[off] = int(round((val * f) * 255.0))
+        buf[off + 1] = 0
+        buf[off + 2] = vi
+    else:
+        buf[off] = vi
+        buf[off + 1] = 0
+        buf[off + 2] = int(round((val * (1.0 - f)) * 255.0))
+
+
 def render_software_frame(anim, dev):
     """Build an UPDATELEDS payload for one frame of a software effect."""
     count = int(dev.get("ledCount") or 0)
-    if count < 1:
+    if count < 1 or count > 2048:
         raise CommandError("led count out of range")
     look = anim["look"]
     phase = anim["phase"]
@@ -678,33 +751,79 @@ def render_software_frame(anim, dev):
         positions = dev.get("ledX")
         if not positions or len(positions) != count:
             positions = _linear_positions(count)
-        rgbs = []
+        buf = bytearray(6 + 4 * count)
+        _HDR_LEDS.pack_into(buf, 0, 6 + 4 * count, count)
+        off = 6
         for x in positions:
             d = (head - x) % 1.0
             if d < 0.08:
-                level = 1.0
+                buf[off] = r
+                buf[off + 1] = g
+                buf[off + 2] = b
             elif d < 0.38:
                 t = (0.38 - d) / 0.30
                 level = t * t
-            else:
-                level = 0.0
-            rgbs.append((int(round(r * level)), int(round(g * level)), int(round(b * level))))
-        return leds_rgb_payload(rgbs)
+                buf[off] = int(round(r * level))
+                buf[off + 1] = int(round(g * level))
+                buf[off + 2] = int(round(b * level))
+            off += 4
+        return bytes(buf)
     val = max(0.0, min(100.0, float(anim["brightness"]))) / 100.0
     if look == "cycle":
         r, g, b = _hsv_to_rgb255(phase % 1.0, 1.0, val)
         return leds_solid_rgb_payload(r, g, b, count)
+    vi = int(round(val * 255.0))
     if look == "rainbow":
         positions = dev.get("ledX")
         if not positions or len(positions) != count:
             positions = _linear_positions(count)
-        rgbs = [_hsv_to_rgb255((x - phase) % 1.0, 1.0, val) for x in positions]
-        return leds_rgb_payload(rgbs)
+        buf = bytearray(6 + 4 * count)
+        _HDR_LEDS.pack_into(buf, 0, 6 + 4 * count, count)
+        off = 6
+        v255 = val * 255.0
+        for x in positions:
+            h6 = ((x - phase) % 1.0) * 6.0
+            i = int(h6)
+            f = h6 - i
+            i %= 6
+            if i == 0:
+                buf[off] = vi
+                buf[off + 1] = int(v255 * f + 0.5)
+            elif i == 1:
+                buf[off] = int(v255 * (1.0 - f) + 0.5)
+                buf[off + 1] = vi
+            elif i == 2:
+                buf[off + 1] = vi
+                buf[off + 2] = int(v255 * f + 0.5)
+            elif i == 3:
+                buf[off + 1] = int(v255 * (1.0 - f) + 0.5)
+                buf[off + 2] = vi
+            elif i == 4:
+                buf[off] = int(v255 * f + 0.5)
+                buf[off + 2] = vi
+            else:
+                buf[off] = vi
+                buf[off + 2] = int(v255 * (1.0 - f) + 0.5)
+            off += 4
+        return bytes(buf)
     if look == "random":
         hues = anim.get("hues")
-        if not hues or len(hues) != count:
+        buf = anim.get("_rand_buf")
+        rebuild = not hues or len(hues) != count
+        if rebuild:
             hues = [anim["rng"].random() for _ in range(count)]
             anim["hues"] = hues
+            buf = None
+        if buf is None or len(buf) != 6 + 4 * count or anim.get("_rand_val") != val:
+            buf = bytearray(6 + 4 * count)
+            _HDR_LEDS.pack_into(buf, 0, 6 + 4 * count, count)
+            off = 6
+            for h in hues:
+                _write_hsv1_rgb(buf, off, h, val, vi)
+                off += 4
+            anim["_rand_buf"] = buf
+            anim["_rand_val"] = val
+            anim["_rand_bytes"] = None
         step = int(phase)
         last_step = anim.get("last_step", 0)
         if step > last_step:
@@ -713,10 +832,17 @@ def render_software_frame(anim, dev):
             rng = anim["rng"]
             for _ in range(ticks):
                 for _p in range(picks):
-                    hues[rng.randrange(count)] = rng.random()
+                    idx = rng.randrange(count)
+                    h = rng.random()
+                    hues[idx] = h
+                    _write_hsv1_rgb(buf, 6 + 4 * idx, h, val, vi)
             anim["last_step"] = step
-        rgbs = [_hsv_to_rgb255(h, 1.0, val) for h in hues]
-        return leds_rgb_payload(rgbs)
+            anim["_rand_bytes"] = None
+        cached = anim.get("_rand_bytes")
+        if cached is None:
+            cached = bytes(buf)
+            anim["_rand_bytes"] = cached
+        return cached
     r, g, b = anim["rgb"]
     return leds_solid_rgb_payload(r, g, b, count)
 
@@ -917,7 +1043,7 @@ class Bridge:
                 if int(zone["ledsMin"]) == int(zone["ledsMax"]):
                     continue
                 size = wanted.get(zone["name"])
-                if not isinstance(size, int):
+                if isinstance(size, bool) or not isinstance(size, int):
                     continue
                 if size < int(zone["ledsMin"]) or size > int(zone["ledsMax"]) or size > 512:
                     continue
@@ -1107,61 +1233,55 @@ class Bridge:
         return self.show(self.last_paint)
 
 
-def parse_groups(value):
+def _parse_group_map(value, label, convert):
     if value is None:
         return {}
     if not isinstance(value, dict) or len(value) > 16:
-        raise CommandError("invalid groups")
+        raise CommandError(label)
     out = {}
-    for key, enabled in value.items():
+    for key, item in value.items():
         if not isinstance(key, str) or key not in GROUP_ORDER:
-            raise CommandError("invalid groups")
-        if not isinstance(enabled, bool):
-            raise CommandError("invalid groups")
-        out[key] = enabled
+            raise CommandError(label)
+        out[key] = convert(item)
     return out
+
+
+def parse_groups(value):
+    def _bool(v):
+        if not isinstance(v, bool):
+            raise CommandError("invalid groups")
+        return v
+    return _parse_group_map(value, "invalid groups", _bool)
 
 
 def parse_colors(value):
-    if value is None:
-        return {}
-    if not isinstance(value, dict) or len(value) > 16:
-        raise CommandError("invalid colors")
-    out = {}
-    for key, color in value.items():
-        if not isinstance(key, str) or key not in GROUP_ORDER:
-            raise CommandError("invalid colors")
-        out[key] = parse_hex(color)
-    return out
+    return _parse_group_map(value, "invalid colors", parse_hex)
 
 
 def parse_effects(value):
-    if value is None:
-        return {}
-    if not isinstance(value, dict) or len(value) > 16:
-        raise CommandError("invalid effects")
-    out = {}
-    for key, effect in value.items():
-        if not isinstance(key, str) or key not in GROUP_ORDER or effect not in EFFECTS:
+    def _effect(v):
+        if v not in EFFECTS:
             raise CommandError("invalid effects")
-        out[key] = effect
-    return out
+        return v
+    return _parse_group_map(value, "invalid effects", _effect)
 
 
-def parse_speed(value):
+def _parse_percent(value, default, label):
     if value is None:
-        return 50
+        return default
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise CommandError("invalid speed")
+        raise CommandError(label)
     if value != value or value < 0 or value > 100:
-        raise CommandError("invalid speed")
+        raise CommandError(label)
     return int(round(value))
 
 
+def parse_speed(value):
+    return _parse_percent(value, 50, "invalid speed")
+
+
 def parse_zones(value):
-    merged = {}
-    for name, zones in DEFAULT_ZONES.items():
-        merged[name] = dict(zones)
+    merged = {name: dict(zones) for name, zones in DEFAULT_ZONES.items()}
     if value is None:
         return merged
     if not isinstance(value, dict) or len(value) > 8:
@@ -1173,9 +1293,7 @@ def parse_zones(value):
         for zone, size in zones.items():
             if not isinstance(zone, str) or len(zone) > 40:
                 raise CommandError("invalid zones")
-            if isinstance(size, bool) or not isinstance(size, int):
-                raise CommandError("invalid zones")
-            if size < 1 or size > 512:
+            if isinstance(size, bool) or not isinstance(size, int) or size < 1 or size > 512:
                 raise CommandError("invalid zones")
             clean[zone] = size
         merged.setdefault(name, {}).update(clean)
@@ -1183,13 +1301,7 @@ def parse_zones(value):
 
 
 def parse_brightness(value):
-    if value is None:
-        return 100
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise CommandError("invalid brightness")
-    if value != value or value < 0 or value > 100:
-        raise CommandError("invalid brightness")
-    return int(round(value))
+    return _parse_percent(value, 100, "invalid brightness")
 
 
 def parse_paint(cmd):
