@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lights — OpenRGB Desktop Controller &amp; Software Effects for Linux</title>
+<meta name="description" content="Control keyboard, motherboard, GPU, and RAM RGB lighting on Linux over localhost OpenRGB with software Direct-mode effects, scenes, CLI, Waybar, and Omarchy panel.">
+<style>
+  :root {
+    --bg: #0b0a10;
+    --surface: #151320;
+    --surface-2: #1f1c2e;
+    --border: rgba(255,255,255,.09);
+    --text: #f3effa;
+    --muted: #a39cb8;
+    --pink: #f472b6;
+    --violet: #a78bfa;
+    --cyan: #22d3ee;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background:
+      radial-gradient(950px 500px at 80% -10%, rgba(244,114,182,.15), transparent 60%),
+      radial-gradient(800px 460px at 14% 12%, rgba(34,211,238,.13), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  a { color: var(--pink); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 800; font-size: 1.06rem; color: var(--text); display: flex; align-items: center; gap: 10px; }
+  .prism { width: 13px; height: 13px; border-radius: 50%; background: conic-gradient(var(--pink), var(--violet), var(--cyan), var(--pink)); box-shadow: 0 0 14px rgba(167,139,250,.65); }
+  nav { display: flex; gap: 22px; align-items: center; font-size: 0.94rem; }
+  nav a { color: var(--muted); }
+  nav a:hover { color: var(--text); text-decoration: none; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; font-size: 0.94rem; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+  .btn.primary { background: linear-gradient(135deg, #ec4899, #8b5cf6); border: none; color: #fff; }
+  .hero { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 44px; align-items: center; padding: 66px 0 48px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px; background: rgba(244,114,182,.13); border: 1px solid rgba(244,114,182,.3); color: var(--pink); font-size: 0.82rem; font-weight: 600; margin-bottom: 18px; }
+  h1 { font-size: clamp(2.1rem, 4.1vw, 3.25rem); line-height: 1.08; letter-spacing: -0.03em; margin: 0 0 18px; }
+  .lead { font-size: 1.08rem; color: var(--muted); margin: 0 0 26px; max-width: 56ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .preview-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 14px; box-shadow: 0 26px 65px rgba(0,0,0,.6); text-align: center; }
+  .preview-card img { width: 100%; border-radius: 12px; display: block; }
+  .preview-card span { display: block; margin-top: 10px; font-size: 0.82rem; color: var(--muted); }
+  section { padding: 44px 0; }
+  h2 { font-size: 1.75rem; letter-spacing: -0.02em; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 26px; max-width: 66ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; }
+  .card h3 { margin: 0 0 8px; font-size: 1.05rem; }
+  .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+  .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--pink); margin-bottom: 8px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tab { padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-weight: 600; cursor: pointer; }
+  .tab.active { background: rgba(244,114,182,.16); border-color: rgba(244,114,182,.5); color: var(--pink); }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  pre { background: #07060b; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; overflow-x: auto; font-size: 0.88rem; position: relative; }
+  code { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+  .copy-btn { position: absolute; top: 10px; right: 10px; font-size: 0.76rem; padding: 5px 10px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+  footer { border-top: 1px solid var(--border); padding: 30px 0 46px; color: var(--muted); font-size: 0.88rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-top: 38px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="#"><span class="prism"></span>Lights</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a class="btn" href="https://github.com/Auxxed/omarchy-lights">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <div>
+      <div class="pill">OpenRGB SDK · Direct-Mode Software Effects · Localhost-Only</div>
+      <h1>Unified RGB lighting for every PC component on Linux.</h1>
+      <p class="lead">
+        Control your keyboard, motherboard, GPU, and grouped RAM sticks together or individually over OpenRGB's localhost SDK — with software-rendered Direct-mode effects (Breathe, Chase, Cycle, Rainbow, Flash) for devices lacking hardware modes, zero idle CPU when solid/off, and a standalone CLI + Waybar module.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="#install">Install on Linux</a>
+        <a class="btn" href="https://github.com/Auxxed/omarchy-lights">View on GitHub</a>
+      </div>
+    </div>
+    <div class="preview-card">
+      <img src="assets/preview.png" alt="Lights panel showing unified color chips, brightness slider, per-device dots, and saved scenes">
+      <span>Unified color &amp; theme sync, per-device overrides, effects, and saved scenes.</span>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>Built for Clean, Fast Desktop RGB</h2>
+    <div class="grid">
+      <div class="card">
+        <div class="tag">Smart Grouping</div>
+        <h3>One Switch for All RAM</h3>
+        <p>Automatically groups multi-DIMM memory sticks into one clean switch while keeping keyboard, GPU, and motherboard individually addressable.</p>
+      </div>
+      <div class="card">
+        <div class="tag">Matrix Engine</div>
+        <h3>Direct-Mode Software Effects</h3>
+        <p>Animates Breathe, Flash, Double Flash, Chase, Cycle, Rainbow, and Random over per-LED Direct matrices for keyboards like the SteelSeries Apex 7 — and sleeps at 0% CPU when solid or off.</p>
+      </div>
+      <div class="card">
+        <div class="tag">Universal CLI</div>
+        <h3>Scriptable &amp; Waybar Ready</h3>
+        <p>Trigger colors, brightness, off, or notification flashes from keybindings, Goodnight routines, or Waybar with <code>bin/lights-cli</code>.</p>
+      </div>
+      <div class="card">
+        <div class="tag">Security</div>
+        <h3>Strict 127.0.0.1 Binding</h3>
+        <p>Never exposes OpenRGB's unauthenticated SDK port to your LAN; binds strictly to loopback.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <div class="tabs">
+      <button class="tab active" onclick="showTab(this,'cli')">Any Linux (CLI + Waybar)</button>
+      <button class="tab" onclick="showTab(this,'omarchy')">Omarchy Bar Plugin</button>
+    </div>
+    <div id="cli" class="pane active">
+      <pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code>git clone https://github.com/Auxxed/omarchy-lights.git
+cd omarchy-lights
+./bin/start-openrgb                           # starts localhost-only OpenRGB server
+
+./bin/lights-cli                              # list connected RGB device groups
+./bin/lights-cli color '#38bdf8' --brightness 70
+./bin/lights-cli color '#ff5500' --effect breathe
+./bin/lights-cli flash '#4ade80' 2            # visual notification pulse
+./bin/lights-cli off                          # turn all lights off
+./bin/lights-cli --waybar                     # Waybar JSON status</code></pre>
+    </div>
+    <div id="omarchy" class="pane">
+      <pre><button class="copy-btn" onclick="copyCode(this)">Copy</button><code>omarchy plugin add https://github.com/Auxxed/omarchy-lights --enable</code></pre>
+    </div>
+  </section>
+
+  <footer>
+    <span>Lights — MIT License · Requires OpenRGB</span>
+    <span><a href="https://github.com/Auxxed/omarchy-lights">github.com/Auxxed/omarchy-lights</a></span>
+  </footer>
+</div>
+<script>
+function showTab(btn, id) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById(id).classList.add('active');
+}
+function copyCode(btn) {
+  const txt = btn.nextElementSibling.textContent;
+  navigator.clipboard.writeText(txt).then(() => {
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 1500);
+  });
+}
+</script>
+</body>
+</html>

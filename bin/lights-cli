@@ -1,0 +1,130 @@
+#!/usr/bin/python3 -I
+"""Standalone Linux CLI & Waybar controller for OpenRGB desktop lighting.
+
+Usage:
+  lights-cli [--status | --json | --waybar]
+  lights-cli color <#rrggbb> [--brightness 0-100] [--effect solid|breathe|flash|chase|cycle|rainbow|random]
+  lights-cli off
+  lights-cli flash <#rrggbb> [times]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BRIDGE = os.path.join(ROOT, "bridge", "lights.py")
+
+
+def query_once() -> tuple[int, dict]:
+    res = subprocess.run(
+        ["/usr/bin/python3", "-I", BRIDGE, "--once"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    for line in reversed(res.stdout.splitlines()):
+        line = line.strip()
+        if line:
+            try:
+                return res.returncode, json.loads(line)
+            except ValueError:
+                pass
+    return res.returncode, {"connected": False, "error": res.stderr.strip() or "OpenRGB is not running", "groups": []}
+
+
+def send_cmd(payload: dict) -> tuple[int, list[dict]]:
+    inp = json.dumps(payload) + "\n" + json.dumps({"op": "quit"}) + "\n"
+    res = subprocess.run(
+        ["/usr/bin/python3", "-I", BRIDGE],
+        input=inp, capture_output=True, text=True, timeout=12, check=False,
+    )
+    events = []
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if line:
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                pass
+    return res.returncode, events
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    if argv and argv[0] == "off":
+        rc, events = send_cmd({"op": "paint", "color": "#000000", "look": "solid", "brightness": 0})
+        if "--json" in argv:
+            print(json.dumps(events, indent=2))
+        else:
+            print("Lights turned off." if rc == 0 else "Could not reach OpenRGB server on 127.0.0.1:6742.")
+        return rc
+    if argv and argv[0] == "color":
+        if len(argv) < 2:
+            print("usage: lights-cli color #rrggbb [--brightness N] [--effect NAME]", file=sys.stderr)
+            return 2
+        color = argv[1]
+        brightness = 100
+        effect = "solid"
+        if "--brightness" in argv:
+            i = argv.index("--brightness")
+            if i + 1 < len(argv) and argv[i + 1].isdigit():
+                brightness = max(0, min(100, int(argv[i + 1])))
+        if "--effect" in argv:
+            i = argv.index("--effect")
+            if i + 1 < len(argv):
+                effect = argv[i + 1]
+        rc, events = send_cmd({"op": "paint", "color": color, "look": effect, "brightness": brightness})
+        if "--json" in argv:
+            print(json.dumps(events, indent=2))
+        else:
+            err = next((e.get("error") for e in events if e.get("ok") is False), None)
+            if err:
+                print(f"Error: {err}", file=sys.stderr)
+                return 1
+            print(f"Set lights to {color} ({effect}, {brightness}%).")
+        return rc
+    if argv and argv[0] == "flash":
+        if len(argv) < 2:
+            print("usage: lights-cli flash #rrggbb [times]", file=sys.stderr)
+            return 2
+        times = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 2
+        rc, events = send_cmd({"op": "flash", "color": argv[1], "times": times})
+        if "--json" in argv:
+            print(json.dumps(events, indent=2))
+        return rc
+
+    rc, state = query_once()
+    if "--json" in argv:
+        print(json.dumps(state, indent=2))
+        return rc
+    groups = state.get("groups") or []
+    connected = bool(state.get("connected"))
+    if "--waybar" in argv:
+        if not connected:
+            out = {"text": "RGB off", "tooltip": state.get("error", "OpenRGB not running"), "class": "disconnected"}
+        else:
+            names = [str(g.get("name") or g.get("id") or "device") for g in groups]
+            out = {
+                "text": f"RGB {len(groups)}",
+                "tooltip": "\n".join(names) if names else "Connected to OpenRGB",
+                "class": "connected",
+            }
+        print(json.dumps(out, separators=(",", ":")))
+        return 0
+    if not connected:
+        print(f"OpenRGB disconnected: {state.get('error', 'start openrgb --server --server-host 127.0.0.1')}")
+        return 1
+    print(f"OpenRGB connected ({len(groups)} device group(s)):")
+    for g in groups:
+        print(f"  - {g.get('name', g.get('id', 'device'))}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

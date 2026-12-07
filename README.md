@@ -1,4 +1,24 @@
-# Lights
+# Lights (OpenRGB Controller for Linux & Omarchy)
+
+**Unified RGB lighting for your keyboard, motherboard, GPU, and RAM on Linux — with software Direct-mode effects, localhost-only OpenRGB security, saved scenes, a standalone CLI/Waybar tool, and an Omarchy bar panel.**
+
+Website: **https://auxxed.github.io/omarchy-lights/**
+
+### Standalone Linux / Waybar Quick Start
+
+```bash
+git clone https://github.com/Auxxed/omarchy-lights.git
+cd omarchy-lights
+./bin/start-openrgb                           # start OpenRGB bound strictly to 127.0.0.1
+
+./bin/lights-cli                              # list connected RGB device groups
+./bin/lights-cli color '#38bdf8' --brightness 70 --effect breathe
+./bin/lights-cli flash '#4ade80' 2            # visual notification flash
+./bin/lights-cli off                          # turn all lights off
+./bin/lights-cli --waybar                     # Waybar JSON status
+```
+
+---
 
 One color for the keyboard, the motherboard, the graphics card and the memory,
 or a color of its own for any of them. The four RAM sticks are one switch.
